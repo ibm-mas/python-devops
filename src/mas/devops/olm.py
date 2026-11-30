@@ -1078,14 +1078,17 @@ def getNamespaceConvergenceStatus(dynClient: DynamicClient, namespace: str) -> d
     return status
 
 
-def _formatConvergenceTimeoutMessage(namespace: str, status: dict, timeout: int) -> str:
-    """The actionable per-Subscription breakdown for a convergence timeout.
+def formatUnconvergedSubscriptions(status: dict) -> str:
+    """The per-Subscription lines for a convergence timeout message (no headline).
 
-    The resolution error, when present, is reported here: it is the "why" a
-    Subscription has not converged, delivered once at the deadline instead of
-    guessed at mid-wait.
+    One unconverged Subscription per line (installedCSV -> targetCSV, with its
+    state and, when present, its resolution error -- the "why" it has not
+    converged, delivered once at the deadline instead of guessed at mid-wait),
+    followed by the skipped Subscriptions. Shared by the convergence timeout
+    messages and by callers that compose their own deadline report (the
+    ansible collection's manual approval timeout re-raise).
     """
-    lines = [f"Timed out after {timeout}s waiting for Subscriptions in {namespace} to reach their channel head:"]
+    lines = []
     for entry in status["subscriptions"]:
         if entry["converged"] is False:
             lines.append(f"  {entry['name']}: {entry['installedCSV'] or '(not installed)'} -> {entry['targetCSV']} (state: {entry['state']})")
@@ -1094,6 +1097,13 @@ def _formatConvergenceTimeoutMessage(namespace: str, status: dict, timeout: int)
         elif entry["skipped"]:
             lines.append(f"  {entry['name']}: skipped ({entry['skipReason']})")
     return "\n".join(lines)
+
+
+def _formatConvergenceTimeoutMessage(namespace: str, status: dict, timeout: int) -> str:
+    """The actionable per-Subscription breakdown for a convergence timeout."""
+    message = f"Timed out after {timeout}s waiting for Subscriptions in {namespace} to reach their channel head:"
+    subscriptionLines = formatUnconvergedSubscriptions(status)
+    return f"{message}\n{subscriptionLines}" if subscriptionLines else message
 
 
 def _raiseIfFailedInstallPlans(status: dict, namespace: str) -> None:
@@ -1426,13 +1436,9 @@ def waitForClusterConvergence(
                     f"Timed out waiting for install plan approval in namespace {namespace} "
                     f"(deadline {formatUtcTimestamp(firstSeen[namespace])}). Still outstanding:"
                 ]
-                for entry in statuses[namespace]["subscriptions"]:
-                    if entry["converged"] is False:
-                        lines.append(f"  {entry['name']}: {entry['installedCSV'] or '(not installed)'} -> {entry['targetCSV']} (state: {entry['state']})")
-                        if entry["resolutionError"]:
-                            lines.append(f"    resolution error: {entry['resolutionError']}")
-                    elif entry["skipped"]:
-                        lines.append(f"  {entry['name']}: skipped ({entry['skipReason']})")
+                subscriptionLines = formatUnconvergedSubscriptions(statuses[namespace])
+                if subscriptionLines:
+                    lines.append(subscriptionLines)
                 if commands:
                     lines.append(f"To grant approval run:\n{commands}")
                 raise OLMTimeoutError("\n".join(lines))
@@ -1608,7 +1614,6 @@ def applySubscription(
     installMode: str = "OwnNamespace",
     installPlanApproval: Optional[str] = None,
     startingCSV: Optional[str] = None,
-    autoApproveInitialInstall: Optional[bool] = None,
     onApprovalRequired: Union[str, Callable] = "wait",
     pollInterval: int = 30,
 ):
@@ -1617,23 +1622,21 @@ def applySubscription(
     Automatically detects default channel and catalog source from PackageManifest if not provided.
     Ensures an OperatorGroup exists before creating the subscription.
 
-    When installPlanApproval is set to "Manual" and a startingCSV is specified, this function will
-    by default automatically approve the InstallPlan for the first-time installation to move to
-    that startingCSV. Subsequent upgrades will still require manual approval. This legacy behavior
-    can be disabled with autoApproveInitialInstall=False.
+    This function never approves an InstallPlan itself: when installPlanApproval is "Manual", the
+    caller (or a human) is responsible for approving InstallPlans out-of-band, for example via
+    approveInstallPlan().
 
     The onApprovalRequired parameter controls what happens when an InstallPlan is awaiting
-    approval and this function is not auto-approving it: "wait" (default) polls until the
-    approval is given out-of-band, "return" immediately returns the pending approval info, and
-    a callable is invoked with the approval info (returning False from the callable has the
-    same effect as "return"). When released via "return" or a callable returning False, the
-    function returns a (subscription, approvalInfo) tuple instead of just the subscription.
+    approval: "wait" (default) polls until the approval is given out-of-band, "return" immediately
+    returns the pending approval info, and a callable is invoked with the approval info (returning
+    False from the callable has the same effect as "return"). When released via "return" or a
+    callable returning False, the function returns a (subscription, approvalInfo) tuple instead of
+    just the subscription.
 
-    When onApprovalRequired is not "wait" or autoApproveInitialInstall is set, the function
-    also checks the namespace for Subscriptions using a different approval mode and logs a
-    warning when one is found. A mixed namespace is valid -- OLM auto-creates dependency
-    Subscriptions that can introduce a mix -- and behaves the same as Manual for waiting
-    semantics, so this is informational only.
+    When onApprovalRequired is not "wait", the function also checks the namespace for Subscriptions
+    using a different approval mode and logs a warning when one is found. A mixed namespace is
+    valid -- OLM auto-creates dependency Subscriptions that can introduce a mix -- and behaves the
+    same as Manual for waiting semantics, so this is informational only.
 
     Args:
         dynClient (DynamicClient): OpenShift Dynamic Client
@@ -1646,12 +1649,7 @@ def applySubscription(
         installMode (str, optional): Install mode for the OperatorGroup. Defaults to "OwnNamespace".
         installPlanApproval (str, optional): Install plan approval mode ("Automatic" or "Manual"). Defaults to None.
         startingCSV (str, optional): The specific CSV version to install. When combined with Manual approval,
-            the first InstallPlan to this CSV will be automatically approved unless disabled via
-            autoApproveInitialInstall. Defaults to None.
-        autoApproveInitialInstall (bool, optional): Whether to auto-approve the initial InstallPlan to
-            startingCSV under Manual approval. None preserves the legacy behavior (auto-approve when
-            Manual and startingCSV are set), True forces it on, False disables it. Only valid when
-            installPlanApproval is "Manual". Defaults to None.
+            the InstallPlan to this CSV will wait for out-of-band approval. Defaults to None.
         onApprovalRequired (Union[str, Callable], optional): Controls handling of InstallPlans awaiting
             approval: "wait" polls until approved out-of-band, "return" returns the pending approval
             info, a callable receives the approval info and releases the caller when it returns False.
@@ -1664,33 +1662,19 @@ def applySubscription(
             approval mode or a callable returning False
 
     Raises:
-        OLMException: If the package is not available in any catalog, if installPlanApproval is
-            "Manual" without a startingCSV (unless new-style approval handling is opted in to),
-            if autoApproveInitialInstall is used without Manual approval, or if onApprovalRequired
+        OLMException: If the package is not available in any catalog, or if onApprovalRequired
             is invalid
         NotFoundError: If resources cannot be created
     """
-    # Validate the new-style approval handling parameters
-    if autoApproveInitialInstall is not None and installPlanApproval != "Manual":
-        raise OLMException("autoApproveInitialInstall is only valid when installPlanApproval is 'Manual'")
+    # Validate the approval handling parameters
     if onApprovalRequired != "wait" and onApprovalRequired != "return" and not callable(onApprovalRequired):
         raise OLMException("onApprovalRequired must be 'wait', 'return', or a callable")
-
-    # Legacy validation, retained for backward compatibility: Manual approval requires a
-    # startingCSV unless the caller has opted in to the new-style approval handling
-    newStyleApprovalHandling = autoApproveInitialInstall is not None or onApprovalRequired != "wait"
-    if installPlanApproval == "Manual" and startingCSV is None and not newStyleApprovalHandling:
-        raise OLMException("When installPlanApproval is 'Manual', a startingCSV must be provided")
-
-    # By default (None) the initial InstallPlan to startingCSV is auto-approved when
-    # installPlanApproval is "Manual" and a startingCSV is provided (legacy behavior)
-    autoApproveInitial = autoApproveInitialInstall is not False
 
     # Warn when the requested approval mode differs from other Subscriptions in the
     # namespace. Mixed namespaces are valid (OLM auto-creates dependency Subscriptions
     # with a different mode) and behave the same as Manual for waiting semantics, so
     # this is informational only.
-    if installPlanApproval is not None and newStyleApprovalHandling:
+    if installPlanApproval is not None and onApprovalRequired != "wait":
         _validateNamespaceApprovalConsistency(dynClient, namespace, packageName, installPlanApproval)
 
     if catalogSourceNamespace is None:
@@ -1837,27 +1821,14 @@ def applySubscription(
         # Wait for InstallPlan to complete
         logger.debug(f"Waiting for InstallPlan {installPlanName}")
 
-        # Track if we've already approved this install plan
-        approved_manual_install = False
-
         while installPlanPhase != "Complete":
             installPlanResource = installPlanAPI.get(name=installPlanName, namespace=namespace)
             installPlanPhase = getattr(installPlanResource.status, "phase", None)
 
-            # If InstallPlan requires approval and this is the first installation to startingCSV
+            # If InstallPlan requires approval, this function never approves it itself:
+            # either release the caller to handle the approval, or wait for it out-of-band
             if installPlanPhase == "RequiresApproval":
-                csvNames = list(getattr(installPlanResource.spec, "clusterServiceVersionNames", None) or [])
-                if (
-                    installPlanApproval == "Manual"
-                    and startingCSV is not None
-                    and autoApproveInitial
-                    and not approved_manual_install
-                    and startingCSV in csvNames
-                ):
-                    logger.info(f"Approving InstallPlan {installPlanName} for first-time installation to {startingCSV}")
-                    approveInstallPlan(dynClient, namespace, installPlanName)
-                    approved_manual_install = True
-                elif onApprovalRequired != "wait":
+                if onApprovalRequired != "wait":
                     # The caller has opted in to being released from the wait while an
                     # approval is outstanding
                     subscriptionResource = subscriptionsAPI.get(name=name, namespace=namespace)
@@ -1867,6 +1838,7 @@ def applySubscription(
                         return subscriptionResource, approvalInfo
                 else:
                     if startingCSV is not None:
+                        csvNames = list(getattr(installPlanResource.spec, "clusterServiceVersionNames", None) or [])
                         logger.debug(f"InstallPlan CSV {csvNames} does not match startingCSV {startingCSV}, waiting for manual approval")
                     else:
                         logger.debug(f"No startingCSV specified, InstallPlan {installPlanName} requires manual approval")

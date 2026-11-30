@@ -34,6 +34,7 @@ from mas.devops.olm import (
     formatApproveCommands,
     formatInstallPlanApprovalCommand,
     formatInstallPlanApprovalNotice,
+    formatUnconvergedSubscriptions,
     formatUtcTimestamp,
     getChannelHeadCSV,
     getClusterApprovalMode,
@@ -1350,17 +1351,6 @@ class TestWaitForSubscriptionResolution:
 class TestApplySubscriptionValidation:
     """Tests for applySubscription parameter validation (no cluster interaction)."""
 
-    def test_manual_without_starting_csv_raises_without_opt_in(self):
-        with pytest.raises(OLMException, match="startingCSV must be provided"):
-            applySubscription(
-                Mock(),
-                "test-namespace",
-                "test-operator",
-                packageChannel="stable",
-                catalogSource="test-catalog",
-                installPlanApproval="Manual",
-            )
-
     def test_invalid_on_approval_required_raises(self):
         with pytest.raises(OLMException, match="onApprovalRequired must be"):
             applySubscription(
@@ -1371,18 +1361,6 @@ class TestApplySubscriptionValidation:
                 catalogSource="test-catalog",
                 installPlanApproval="Manual",
                 onApprovalRequired="bogus",
-            )
-
-    def test_auto_approve_initial_install_requires_manual(self):
-        with pytest.raises(OLMException, match="autoApproveInitialInstall is only valid"):
-            applySubscription(
-                Mock(),
-                "test-namespace",
-                "test-operator",
-                packageChannel="stable",
-                catalogSource="test-catalog",
-                installPlanApproval="Automatic",
-                autoApproveInitialInstall=True,
             )
 
     def test_mixed_namespace_tolerated_by_new_style_callers(self, caplog):
@@ -1468,7 +1446,10 @@ class TestApplySubscriptionApprovalHandling:
         assert approvalInfo["targetCSV"] == "test-operator.v1.0.0"
         installPlanAPI.patch.assert_not_called()
 
-    def test_auto_approve_disabled_releases_without_patching(self):
+    def test_manual_with_starting_csv_releases_without_patching(self):
+        # Manual + startingCSV with release handling: the pending initial
+        # InstallPlan is released to the caller without ever being approved
+        # by applySubscription itself
         subscription = makeSubscription(
             "test-operator", "test-namespace", "test-operator", approval="Manual", state="UpgradePending", installedCSV="test-operator.v1.0.0"
         )
@@ -1494,7 +1475,6 @@ class TestApplySubscriptionApprovalHandling:
                 catalogSource="test-catalog",
                 installPlanApproval="Manual",
                 startingCSV="test-operator.v1.0.0",
-                autoApproveInitialInstall=False,
                 onApprovalRequired="return",
             )
 
@@ -1660,13 +1640,12 @@ class TestApplySubscriptionApprovalHandling:
         assert approvalInfo["targetCSV"] == "test-operator.v2.0.0"
         installPlanAPI.patch.assert_not_called()
 
-    def test_legacy_auto_approve_behavior_unchanged(self):
-        # Default parameters: the initial InstallPlan to startingCSV is
-        # auto-approved once and the subscription is returned when its
-        # installedCSV reaches startingCSV. The namespace also contains an
-        # Automatic-mode subscription: legacy callers must not be affected by
-        # the namespace consistency validation
-        other = makeSubscription("other-operator", "test-namespace", "other-operator", approval=None)
+    def test_manual_with_starting_csv_waits_for_out_of_band_approval(self):
+        # Manual + startingCSV on the default "wait" handling: the initial
+        # InstallPlan to startingCSV is never approved by applySubscription
+        # itself -- the function waits for the approval to be given out-of-band
+        # (here the plan transitions to Complete without any patch) and then
+        # returns the subscription once installedCSV reaches startingCSV
         subscription = makeSubscription(
             "test-operator", "test-namespace", "test-operator", approval="Manual", state="UpgradePending", installedCSV="test-operator.v1.0.0"
         )
@@ -1687,11 +1666,11 @@ class TestApplySubscriptionApprovalHandling:
             labels={"operators.coreos.com/test-operator.test-namespace": ""},
             ownerRefs=[makeOwnerRef("Subscription", "test-operator")],
         )
-        # Two pendingPlan entries: one consumed by the wait loop and one by
-        # approveInstallPlan's internal fetch
+        # The plan is polled once while awaiting approval, then again once
+        # the out-of-band approval has been given
         client, _, installPlanAPI = buildDynClient(
-            makeGetHandler(labelResponse=[subscription], nameResponse=subscription, namespaceResponse=[other]),
-            makeGetHandler(labelResponse=[pendingPlan], nameResponse=ResponseSequence([pendingPlan, pendingPlan, completePlan])),
+            makeGetHandler(labelResponse=[subscription], nameResponse=subscription, namespaceResponse=[]),
+            makeGetHandler(labelResponse=[pendingPlan], nameResponse=ResponseSequence([pendingPlan, completePlan])),
         )
 
         with applySubscriptionIsolation():
@@ -1707,10 +1686,8 @@ class TestApplySubscriptionApprovalHandling:
 
         assert not isinstance(result, tuple)
         assert result is subscription
-        assert pendingPlan.spec.approved is True
-        installPlanAPI.patch.assert_called_once()
-        _, kwargs = installPlanAPI.patch.call_args
-        assert kwargs["content_type"] == "application/merge-patch+json"
+        assert pendingPlan.spec.approved is False
+        installPlanAPI.patch.assert_not_called()
 
 
 class TestGetNamespaceApprovalStatus:
@@ -2044,6 +2021,43 @@ class TestApprovalNotices:
 
     def test_utc_timestamp_format(self):
         assert formatUtcTimestamp(1764240000) == "2025-11-27 10:40:00 UTC"
+
+
+class TestFormatUnconvergedSubscriptions:
+    """Tests for the per-Subscription lines of a convergence timeout message."""
+
+    @staticmethod
+    def _entry(**overrides):
+        entry = {
+            "name": "test-operator",
+            "installedCSV": "test-operator.v1.0.0",
+            "targetCSV": "test-operator.v2.0.0",
+            "state": "UpgradePending",
+            "converged": False,
+            "skipped": False,
+            "skipReason": None,
+            "resolutionError": None,
+        }
+        entry.update(overrides)
+        return entry
+
+    def test_one_unconverged_subscription_per_line(self):
+        lines = formatUnconvergedSubscriptions({"subscriptions": [self._entry()]}).split("\n")
+        assert lines == ["  test-operator: test-operator.v1.0.0 -> test-operator.v2.0.0 (state: UpgradePending)"]
+
+    def test_not_installed_and_resolution_error_are_reported(self):
+        lines = formatUnconvergedSubscriptions({"subscriptions": [self._entry(installedCSV=None, resolutionError="constraints not satisfiable")]}).split("\n")
+        assert lines[0] == "  test-operator: (not installed) -> test-operator.v2.0.0 (state: UpgradePending)"
+        assert lines[1] == "    resolution error: constraints not satisfiable"
+
+    def test_converged_subscriptions_are_omitted_and_skipped_are_named(self):
+        status = {
+            "subscriptions": [self._entry(converged=True), self._entry(name="other-operator", converged=None, skipped=True, skipReason="no PackageManifest")]
+        }
+        assert formatUnconvergedSubscriptions(status) == "  other-operator: skipped (no PackageManifest)"
+
+    def test_no_subscriptions_formats_to_empty_string(self):
+        assert formatUnconvergedSubscriptions({"subscriptions": []}) == ""
 
 
 class TestWaitForClusterConvergence:
