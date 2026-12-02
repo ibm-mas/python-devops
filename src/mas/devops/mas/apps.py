@@ -13,6 +13,7 @@ import json
 from time import sleep
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import (
+    ForbiddenError,
     NotFoundError,
     ResourceNotFoundError,
     UnauthorizedError,
@@ -244,6 +245,10 @@ def getInstalledApps(dynClient: DynamicClient, instanceId: str) -> list:
 
     Returns:
         list: List of app IDs including 'core' (e.g., ['core', 'manage', 'iot'])
+
+    Raises:
+        ForbiddenError: If the current user is not permitted to read the app subscriptions. This is not
+            treated as "no apps installed", because that would return an incomplete list.
     """
     # Always include core for RBAC application
     installedApps = ["core"]
@@ -256,6 +261,9 @@ def getInstalledApps(dynClient: DynamicClient, instanceId: str) -> list:
             appId = app.get("appId")
             if appId:
                 installedApps.append(appId)
+    except ForbiddenError as e:
+        logger.error(f"Forbidden (403) while querying app subscriptions for {instanceId}: {e.summary()}. Unable to determine the installed apps")
+        raise
     except Exception as e:
         logger.warning(f"Could not query app subscriptions for {instanceId}: {e}")
         # Return at least core if we can't query apps
