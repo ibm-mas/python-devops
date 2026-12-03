@@ -42,12 +42,12 @@ tsm_version: 1.7.11              # Updated
 
 # Dependencies - MongoDB
 # -----------------------------------------------------------------------------
-mongo_extras_version_default: 8.0.32
+mongo_extras_version_default: 8.0.38
 mongo_extras_version_4: 4.4.21
 mongo_extras_version_5: 5.0.23
 mongo_extras_version_6: 6.0.12
 mongo_extras_version_7: 7.0.12
-mongo_extras_version_8: 8.0.32  # No Update
+mongo_extras_version_8: 8.0.38  #  Updated
 
 # Maximo Application Suite
 # -----------------------------------------------------------------------------
@@ -75,5 +75,6 @@ editorial:
     details:
     - IBM Maximo Application Suite Core Platform [v9.0.35](https://www.ibm.com/support/pages/node/7295667), [v9.1.29](https://www.ibm.com/support/pages/node/7295668) and [v9.2.10](https://www.ibm.com/support/pages/node/7295669)
     - IBM Maximo Manage [v9.0.34](https://www.ibm.com/support/pages/node/7295698),[v9.1.27](https://www.ibm.com/support/pages/node/7295697) and [v9.2.6](https://www.ibm.com/support/pages/node/7295695)
+    - 'Mongo: 8.0.38'
   known_issues:
     - title: 

@@ -69,12 +69,12 @@ minio_extras_version: 1.0.0
 
 # Dependencies - MongoDB
 # -----------------------------------------------------------------------------
-mongo_extras_version_default: 8.0.32
+mongo_extras_version_default: 8.0.38
 mongo_extras_version_4: 4.4.21
 mongo_extras_version_5: 5.0.23
 mongo_extras_version_6: 6.0.12
 mongo_extras_version_7: 7.0.23
-mongo_extras_version_8: 8.0.32  # No Update
+mongo_extras_version_8: 8.0.38  #  Updated
 
 
 # Dependencies - Amlen
@@ -216,5 +216,6 @@ editorial:
     - IBM Maximo Assist/Collaborate [v9.0.23](https://www.ibm.com/support/pages/node/7295671), [v9.1.17](https://www.ibm.com/support/pages/node/7295673)
     - IBM Maximo Visual Inspection [v9.0.26](https://www.ibm.com/support/pages/node/7295692) ,[v9.1.23](https://www.ibm.com/support/pages/node/7295699) and [v9.2.5](https://www.ibm.com/support/pages/node/7295700)
     - IBM Maximo AI Service [v9.1.21]() and [v9.2.5]()
+    - 'Mongo: 8.0.38'
   known_issues:
     - title: 
