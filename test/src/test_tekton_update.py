@@ -362,13 +362,19 @@ class TestLaunchUpgradePipeline:
         assert params["storage_class_rwo"] == "rwo-class"
 
     def test_upgrade_pipelinerun_minimal_params(self):
-        """Only mas_instance_id is required; the other upgrade params default in the pipeline."""
-        body, params = self._launchUpgrade({"mas_instance_id": "inst1"})
+        """mas_instance_id and mas_channel are required; the other upgrade params default in the pipeline."""
+        body, params = self._launchUpgrade({"mas_instance_id": "inst1", "mas_channel": "9.0.x"})
         assert body["metadata"]["name"].startswith("inst1-upgrade-")
         assert params["mas_instance_id"] == "inst1"
-        assert params["mas_channel"] == ""
+        assert params["mas_channel"] == "9.0.x"
         assert "skip_pre_check" not in params
         assert "storage_class_rwo" not in params
+
+    def test_upgrade_pipelinerun_requires_mas_channel(self):
+        """The upgrade target channel must be an explicit choice: launching without one fails."""
+        for params in ({"mas_instance_id": "inst1"}, {"mas_instance_id": "inst1", "mas_channel": ""}):
+            with pytest.raises(ValueError, match="mas_channel is required"):
+                self._launchUpgrade(params)
 
     def test_aiservice_upgrade_pipelinerun_renders_params_verbatim(self):
         """launchAiServiceUpgradePipeline renders params verbatim, keyed off aiservice_instance_id."""
@@ -387,3 +393,10 @@ class TestLaunchUpgradePipeline:
         assert params["aiservice_instance_id"] == "inst1"
         assert params["aiservice_channel"] == "9.0.x"
         assert params["skip_pre_check"] == "true"
+
+    def test_aiservice_upgrade_pipelinerun_requires_aiservice_channel(self):
+        """The AI service upgrade target channel must be an explicit choice: launching without one fails."""
+        for params in ({"aiservice_instance_id": "inst1"}, {"aiservice_instance_id": "inst1", "aiservice_channel": ""}):
+            with patch("mas.devops.tekton.applyResource"), patch("mas.devops.tekton.getConsoleURL", return_value="https://console"):
+                with pytest.raises(ValueError, match="aiservice_channel is required"):
+                    launchAiServiceUpgradePipeline(dynClient=MagicMock(), params=params)

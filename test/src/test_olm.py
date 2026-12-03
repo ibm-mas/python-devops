@@ -544,10 +544,12 @@ def test_crud_with_manual_approval_and_starting_csv():
     # Approve the InstallPlan out-of-band, then simulate OLM completing the
     # approved InstallPlan
     olm.approveInstallPlan(client, namespace, "install-plan-1")
-    assert pendingPlan.spec.approved is True
     installPlanAPI.patch.assert_called_once()
     _, kwargs = installPlanAPI.patch.call_args
     assert kwargs["content_type"] == "application/merge-patch+json"
+    # The minimal merge patch: the approval is in the patch body, not a
+    # mutation of the fetched resource
+    assert kwargs["body"] == {"spec": {"approved": True}}
     pendingPlan.status.phase = "Complete"
 
     # Re-apply with the default "wait" handling: the installation has proceeded

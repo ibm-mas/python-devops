@@ -1380,14 +1380,21 @@ def launchUpgradePipeline(dynClient: DynamicClient, params: dict) -> str:
 
     Parameters:
         dynClient (DynamicClient): OpenShift Dynamic Client
-        params (dict): PipelineRun parameters. ``mas_instance_id`` is required;
-            ``mas_channel`` and ``skip_pre_check`` are optional (the pipeline's
-            own defaults apply when they are not set)
+        params (dict): PipelineRun parameters. ``mas_instance_id`` and ``mas_channel``
+            (the channel to upgrade to) are required -- the target channel must be an
+            explicit choice, auto-selecting the next release is not supported. The
+            remaining parameters (``skip_pre_check`` and the others) are optional (the
+            pipeline's own defaults apply when they are not set)
 
     Returns:
         str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        ValueError: If ``mas_channel`` is missing or empty
     """
     instanceId = params["mas_instance_id"]
+    if not params.get("mas_channel"):
+        raise ValueError("mas_channel is required: the upgrade target channel must be an explicit choice (auto-selecting the next release is not supported)")
     namespace = f"mas-{instanceId}-pipelines"
     timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-upgrade", params)
 
@@ -1646,14 +1653,24 @@ def launchAiServiceUpgradePipeline(dynClient: DynamicClient, params: dict) -> st
 
     Parameters:
         dynClient (DynamicClient): OpenShift Dynamic Client
-        params (dict): PipelineRun parameters. ``aiservice_instance_id`` is
-            required; ``aiservice_channel`` and ``skip_pre_check`` are optional
-            (the pipeline's own defaults apply when they are not set)
+        params (dict): PipelineRun parameters. ``aiservice_instance_id`` and
+            ``aiservice_channel`` (the channel to upgrade to) are required -- the
+            target channel must be an explicit choice, auto-selecting the next release
+            is not supported. The remaining parameters (``skip_pre_check`` and the
+            others) are optional (the pipeline's own defaults apply when they are
+            not set)
 
     Returns:
         str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        ValueError: If ``aiservice_channel`` is missing or empty
     """
     aiserviceInstanceId = params["aiservice_instance_id"]
+    if not params.get("aiservice_channel"):
+        raise ValueError(
+            "aiservice_channel is required: the upgrade target channel must be an explicit choice (auto-selecting the next release is not supported)"
+        )
     namespace = f"aiservice-{aiserviceInstanceId}-pipelines"
     timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-aiservice-upgrade", params)
 

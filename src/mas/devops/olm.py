@@ -404,7 +404,9 @@ def _describePendingInstallPlan(installPlanResource, subscriptions: list) -> dic
             if subscriptionResource is not None:
                 break
 
-    # Fall back to the OLM label that InstallPlans inherit from their Subscription
+    # Fall back to the OLM label that InstallPlans inherit from their Subscription. A plan
+    # resolving a dependency graph can carry more than one operators.coreos.com label, so
+    # non-matching labels are skipped rather than ending the scan
     packageName = None
     if subscriptionResource is None:
         labels = getattr(installPlanResource.metadata, "labels", None) or {}
@@ -413,7 +415,7 @@ def _describePendingInstallPlan(installPlanResource, subscriptions: list) -> dic
                 suffix = labelKey.split("/", 1)[1]
                 if suffix.endswith(f".{namespace}") and len(suffix) > len(namespace) + 1:
                     packageName = suffix[: -(len(namespace) + 1)]
-                break
+                    break
 
         if packageName is not None:
             for subscription in subscriptions:
@@ -625,9 +627,11 @@ def approveInstallPlan(dynClient: DynamicClient, namespace: str, installPlanName
         raise OLMException(f"InstallPlan {installPlanName} in {namespace} has failed and cannot be approved: {conditions}")
 
     logger.info(f"Approving InstallPlan {installPlanName} in {namespace}")
-    installPlanResource.spec.approved = True
+    # The same minimal merge patch shape as formatInstallPlanApprovalCommand: patching
+    # the fetched resource body would carry its (already stale) resourceVersion and
+    # status, which can 409 while OLM is actively reconciling the plan
     return installPlanAPI.patch(
-        body=installPlanResource,
+        body={"spec": {"approved": True}},
         name=installPlanName,
         namespace=namespace,
         content_type="application/merge-patch+json",
@@ -1302,9 +1306,10 @@ def waitForClusterConvergence(
     regresses (a new plan appears) keeps its original deadline.
 
     While namespaces are outstanding, onPending (when supplied) is invoked
-    with the current cluster status and the 1-based poll number; raising
-    from the callback aborts the wait (the exception propagates), which is
-    the caller's escape hatch. The cluster status dict carries
+    with the current cluster status and the 1-based poll number. Returning
+    False from the callback aborts the wait and returns the current partial
+    result -- the same contract as the namespace-scoped waits -- and raising
+    from the callback propagates the exception, the caller's escape hatch. The cluster status dict carries
     pendingApprovals (the current cluster-wide pending list -- diff it
     against seen plans for new-plan notices), statuses (namespace ->
     convergence status), outstanding (the namespaces still being waited on)
@@ -1373,8 +1378,9 @@ def waitForClusterConvergence(
 
     statuses = {}
     pollCount = 1
-    if onPending is not None:
-        onPending(
+    if (
+        onPending is not None
+        and onPending(
             {
                 "pendingApprovals": pending,
                 "statuses": dict(statuses),
@@ -1383,6 +1389,10 @@ def waitForClusterConvergence(
             },
             pollCount,
         )
+        is False
+    ):
+        logger.info(f"Wait for cluster convergence aborted by the onPending callback (poll {pollCount})")
+        return {"waited": waited, "namespaces": sorted(firstSeen), "statuses": dict(statuses)}
 
     while True:
         # Re-discovery: namespaces with newly-pending plans join the scope
@@ -1415,15 +1425,21 @@ def waitForClusterConvergence(
         if onPending is not None:
             # Shallow copy: the caller's captured cluster status must not
             # change under it as later polls re-snapshot the namespaces
-            onPending(
-                {
-                    "pendingApprovals": pending,
-                    "statuses": dict(statuses),
-                    "outstanding": outstanding,
-                    "deadlines": {namespace: firstSeen[namespace] for namespace in sorted(scope)},
-                },
-                pollCount,
+            aborted = (
+                onPending(
+                    {
+                        "pendingApprovals": pending,
+                        "statuses": dict(statuses),
+                        "outstanding": outstanding,
+                        "deadlines": {namespace: firstSeen[namespace] for namespace in sorted(scope)},
+                    },
+                    pollCount,
+                )
+                is False
             )
+            if aborted:
+                logger.info(f"Wait for cluster convergence aborted by the onPending callback (poll {pollCount})")
+                return {"waited": waited, "namespaces": sorted(firstSeen), "statuses": dict(statuses)}
 
         # Deadline expiry: name the namespace's non-converged Subscriptions
         # and repeat the approve commands
@@ -1616,6 +1632,7 @@ def applySubscription(
     startingCSV: Optional[str] = None,
     onApprovalRequired: Union[str, Callable] = "wait",
     pollInterval: int = 30,
+    timeout: Optional[int] = DEFAULT_APPROVAL_TIMEOUT,
 ):
     """Create or update an operator subscription in a namespace.
 
@@ -1655,6 +1672,10 @@ def applySubscription(
             info, a callable receives the approval info and releases the caller when it returns False.
             Defaults to "wait".
         pollInterval (int, optional): Seconds between polls while waiting. Defaults to 30.
+        timeout (int, optional): Overall budget in seconds for all of this function's waits -- InstallPlan
+            generation, InstallPlan completion (including any wait for out-of-band approval under
+            Manual), and Subscription completion. Defaults to DEFAULT_APPROVAL_TIMEOUT (7200). None
+            waits indefinitely.
 
     Returns:
         Subscription: The created or updated subscription resource, or a
@@ -1662,8 +1683,11 @@ def applySubscription(
             approval mode or a callable returning False
 
     Raises:
-        OLMException: If the package is not available in any catalog, or if onApprovalRequired
-            is invalid
+        OLMException: If the package is not available in any catalog, if onApprovalRequired
+            is invalid, or if OLM does not generate an InstallPlan for the Subscription
+            before the timeout expires
+        OLMTimeoutError: If the timeout expires while waiting for an InstallPlan to complete
+            (including awaiting out-of-band approval) or for the Subscription to complete
         NotFoundError: If resources cannot be created
     """
     # Validate the approval handling parameters
@@ -1754,28 +1778,40 @@ def applySubscription(
         else:
             raise
 
-    # Wait for InstallPlan to be created
+    # A single deadline bounds all of the waits in this function: InstallPlan generation,
+    # InstallPlan completion (including any wait for out-of-band approval under Manual),
+    # and Subscription completion. None disables the deadline (waits indefinitely).
+    deadline = time() + timeout if timeout is not None else None
+
+    # Wait for InstallPlan to be created. OLM does not generate an InstallPlan at all for a
+    # Subscription it cannot resolve (for example when the package is not available from the
+    # catalog source), so this wait is bounded by the deadline rather than polling forever.
     logger.debug(f"Waiting for {packageName}.{namespace} InstallPlans")
     installPlanAPI = dynClient.resources.get(api_version="operators.coreos.com/v1alpha1", kind="InstallPlan")
 
     # Use label selector to get InstallPlans (standard approach)
     installPlanResources = installPlanAPI.get(label_selector=labelSelector, namespace=namespace)
     while len(installPlanResources.items) == 0:
-        installPlanResources = installPlanAPI.get(label_selector=labelSelector, namespace=namespace)
+        if deadline is not None and time() >= deadline:
+            raise OLMException(
+                f"Found 0 InstallPlans for {packageName} in {namespace} after waiting {timeout}s: OLM has not "
+                f"generated an InstallPlan for the subscription (verify the package is available from catalog "
+                f"source {catalogSource} in {catalogSourceNamespace})"
+            )
         sleep(pollInterval)
+        installPlanResources = installPlanAPI.get(label_selector=labelSelector, namespace=namespace)
 
-    if len(installPlanResources.items) == 0:
-        raise OLMException(f"Found 0 InstallPlans for {packageName}")
-    elif len(installPlanResources.items) > 1:
-        logger.warning(f"More than 1 InstallPlan found for {packageName} using label selector")
-
-    # Select the InstallPlan to use
+    # Select the InstallPlan to use. When the label selector returns a single InstallPlan and no
+    # startingCSV is set there is nothing to disambiguate, but multiple plans are normal while an
+    # upgrade is pending (or when other Subscriptions in the namespace have generated plans
+    # carrying the same label): prefer a plan targeting the startingCSV when one is set, then any
+    # plan owned by this Subscription, before falling back to the first label-selected plan.
+    # When a startingCSV is set the preference is a correctness requirement rather than
+    # disambiguation: a label-selected plan targeting a different CSV is not the right plan even
+    # when it is the only one selected (the label can be absent from completed InstallPlans).
     installPlanResource = None
 
-    # Special handling for Manual approval with startingCSV
-    if installPlanApproval == "Manual" and startingCSV is not None:
-        logger.debug(f"Manual approval with startingCSV {startingCSV} - checking if label selector returned correct InstallPlan")
-
+    if startingCSV is not None:
         # Check if any of the InstallPlans from label selector match the startingCSV
         for plan in installPlanResources.items:
             csvNames = getattr(plan.spec, "clusterServiceVersionNames", [])
@@ -1785,43 +1821,57 @@ def applySubscription(
                 logger.info(f"Found InstallPlan {plan.metadata.name} matching startingCSV {startingCSV} via label selector")
                 break
 
-        # If no match found via label selector, search all InstallPlans owned by this subscription
-        if installPlanResource is None:
-            logger.warning(f"Label selector did not return InstallPlan matching startingCSV {startingCSV}")
-            logger.debug(f"Searching all InstallPlans in {namespace} owned by subscription {name}")
-
-            allInstallPlans = installPlanAPI.get(namespace=namespace)
-            for plan in allInstallPlans.items:
-                # Check if this InstallPlan is owned by our subscription
-                owner_refs = getattr(plan.metadata, "ownerReferences", [])
-                is_owned_by_subscription = any(ref.kind == "Subscription" and ref.name == name for ref in owner_refs)
-
-                if is_owned_by_subscription:
-                    csvNames = getattr(plan.spec, "clusterServiceVersionNames", [])
-                    logger.debug(f"InstallPlan {plan.metadata.name} (owned by subscription) contains CSVs: {csvNames}")
-                    if csvNames and startingCSV in csvNames:
-                        installPlanResource = plan
-                        logger.info(f"Found InstallPlan {plan.metadata.name} matching startingCSV {startingCSV} via subscription ownership")
-                        break
-
-            if installPlanResource is None:
-                logger.warning(f"No InstallPlan found matching startingCSV {startingCSV}, using first from label selector")
-                installPlanResource = installPlanResources.items[0]
-    else:
-        # Standard case: use first InstallPlan from label selector
+    if installPlanResource is None and startingCSV is None and len(installPlanResources.items) == 1:
+        # The only label-selected plan, with no startingCSV to match against
         installPlanResource = installPlanResources.items[0]
 
-    installPlanName = installPlanResource.metadata.name
-    installPlanPhase = installPlanResource.status.phase
+    if installPlanResource is None:
+        # Disambiguate: search all InstallPlans in the namespace for one owned by this
+        # Subscription, preferring one that targets the startingCSV when it is set. Plans
+        # owned by other Subscriptions are ignored.
+        if len(installPlanResources.items) > 1:
+            logger.warning(f"More than 1 InstallPlan found for {packageName} using label selector, identifying the correct one")
+        logger.debug(f"Searching all InstallPlans in {namespace} owned by subscription {name}")
+        allInstallPlans = installPlanAPI.get(namespace=namespace)
+        ownedPlans = [
+            plan
+            for plan in allInstallPlans.items
+            if any(ref.kind == "Subscription" and ref.name == name for ref in (getattr(plan.metadata, "ownerReferences", None) or []))
+        ]
 
-    # If the InstallPlan for our startingCSV is already Complete, we're done
+        if startingCSV is not None:
+            for plan in ownedPlans:
+                csvNames = getattr(plan.spec, "clusterServiceVersionNames", [])
+                logger.debug(f"InstallPlan {plan.metadata.name} (owned by subscription) contains CSVs: {csvNames}")
+                if csvNames and startingCSV in csvNames:
+                    installPlanResource = plan
+                    logger.info(f"Found InstallPlan {plan.metadata.name} matching startingCSV {startingCSV} via subscription ownership")
+                    break
+
+        if installPlanResource is None and ownedPlans:
+            installPlanResource = ownedPlans[0]
+            logger.info(f"Using InstallPlan {installPlanResource.metadata.name} owned by subscription {name}")
+
+        if installPlanResource is None:
+            logger.warning(f"No InstallPlan found matching startingCSV {startingCSV} or owned by subscription {name}, using first from label selector")
+            installPlanResource = installPlanResources.items[0]
+
+    installPlanName = installPlanResource.metadata.name
+    # A freshly created InstallPlan can be returned before OLM has populated its status
+    installPlanPhase = getattr(installPlanResource.status, "phase", None)
+
+    # If the selected InstallPlan is already Complete, we're done
     if installPlanPhase == "Complete":
-        logger.info(f"InstallPlan {installPlanName} for {startingCSV} is already Complete")
+        logger.info(f"InstallPlan {installPlanName} in {namespace} is already Complete")
     else:
         # Wait for InstallPlan to complete
         logger.debug(f"Waiting for InstallPlan {installPlanName}")
 
         while installPlanPhase != "Complete":
+            if deadline is not None and time() >= deadline:
+                raise OLMTimeoutError(
+                    f"Timed out after {timeout}s waiting for InstallPlan {installPlanName} in {namespace} to complete (phase: {installPlanPhase})"
+                )
             installPlanResource = installPlanAPI.get(name=installPlanName, namespace=namespace)
             installPlanPhase = getattr(installPlanResource.status, "phase", None)
 
@@ -1878,6 +1928,8 @@ def applySubscription(
                 )
 
         logger.debug(f"Subscription {name} in {namespace} not ready yet (state = {state}), retrying...")
+        if deadline is not None and time() >= deadline:
+            raise OLMTimeoutError(f"Timed out after {timeout}s waiting for Subscription {name} in {namespace} to complete (state: {state})")
         sleep(pollInterval)
 
 

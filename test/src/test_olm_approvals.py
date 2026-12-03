@@ -499,6 +499,34 @@ class TestGetPendingInstallPlans:
         assert approvals[0]["subscription"] == "test-operator-sub"
         assert approvals[0]["package"] == "test-operator"
 
+    def test_label_fallback_skips_non_matching_labels(self):
+        # A plan resolving a dependency graph can carry more than one
+        # operators.coreos.com label: the fallback must skip a label that
+        # does not parse for this namespace rather than stop at the first
+        # one it encounters
+        subscription = makeSubscription("test-operator-sub", "test-namespace", "test-operator")
+        pending = makeInstallPlan(
+            "install-plan-pending",
+            "test-namespace",
+            ["test-operator.v2.0.0"],
+            "RequiresApproval",
+            labels={
+                "operators.coreos.com/other-package.other-namespace": "",
+                "operators.coreos.com/test-operator.test-namespace": "",
+            },
+        )
+
+        client, _, _ = buildDynClient(
+            makeGetHandler(namespaceResponse=[subscription]),
+            makeGetHandler(namespaceResponse=[pending]),
+        )
+
+        approvals = getPendingInstallPlans(client, "test-namespace")
+
+        assert len(approvals) == 1
+        assert approvals[0]["subscription"] == "test-operator-sub"
+        assert approvals[0]["package"] == "test-operator"
+
     def test_aggregates_across_namespaces_and_caches_subscription_lists(self):
         subscriptionA = makeSubscription("sub-a", "namespace-a", "package-a", installedCSV="package-a.v1.0.0")
         subscriptionB = makeSubscription("sub-b", "namespace-b", "package-b", installedCSV="package-b.v1.0.0")
@@ -616,12 +644,15 @@ class TestApproveInstallPlan:
         result = approveInstallPlan(client, "test-namespace", "install-plan-1")
 
         assert result is installPlanAPI.patch.return_value
-        assert pending.spec.approved is True
         installPlanAPI.patch.assert_called_once()
         _, kwargs = installPlanAPI.patch.call_args
         assert kwargs["name"] == "install-plan-1"
         assert kwargs["namespace"] == "test-namespace"
         assert kwargs["content_type"] == "application/merge-patch+json"
+        # The minimal merge patch, the same shape as formatInstallPlanApprovalCommand
+        # generates for the human-facing oc command: no resourceVersion or status
+        # carried from the fetched resource
+        assert kwargs["body"] == {"spec": {"approved": True}}
 
     def test_noop_when_already_approved(self):
         approved = makeInstallPlan("install-plan-1", "test-namespace", ["test-operator.v1.0.0"], "RequiresApproval", approved=True)
@@ -2119,6 +2150,59 @@ class TestWaitForClusterConvergence:
         assert result["waited"] is True
         assert result["namespaces"] == ["ns-a"]
         assert result["statuses"]["ns-a"]["converged"] is True
+
+    def test_on_pending_false_aborts_at_first_poll(self):
+        # The same abort contract as the namespace waits: a callback returning
+        # False stops the wait, here before any convergence snapshot is taken
+        client = self._client({"ns-a": [self._unconvergedSubscription()]}, {"ns-a": [self._pendingPlan()]}, [self._pendingPlan()])
+
+        def onPending(clusterStatus, pollCount):
+            assert pollCount == 1
+            assert clusterStatus["outstanding"] == ["ns-a"]
+            return False
+
+        with patch("mas.devops.olm.sleep"):
+            result = waitForClusterConvergence(client, approvalMode="Manual", onPending=onPending)
+
+        assert result["waited"] is True
+        assert result["namespaces"] == ["ns-a"]
+        assert result["statuses"] == {}
+
+    def test_on_pending_false_aborts_mid_wait(self):
+        # The subscription stays unconverged through the loop's first snapshot
+        # (the first two responses are consumed by discovery -- initial and
+        # the loop's re-discovery) and would converge on the next, but the
+        # callback aborts on poll 2: the partial (unconverged) status is
+        # returned and the converged state is never fetched
+        client = self._client(
+            {
+                "ns-a": ResponseSequence(
+                    [
+                        [self._unconvergedSubscription()],
+                        [self._unconvergedSubscription()],
+                        [self._unconvergedSubscription()],
+                        [self._convergedSubscription()],
+                    ]
+                )
+            },
+            {"ns-a": [self._pendingPlan()]},
+            [self._pendingPlan()],
+        )
+
+        polls = []
+
+        def onPending(clusterStatus, pollCount):
+            polls.append(pollCount)
+            return pollCount != 2
+
+        with patch("mas.devops.olm.sleep"):
+            result = waitForClusterConvergence(client, approvalMode="Manual", onPending=onPending)
+
+        assert polls == [1, 2]
+        assert result["waited"] is True
+        assert result["namespaces"] == ["ns-a"]
+        # The poll-2 snapshot (still unconverged) is what the caller gets
+        assert result["statuses"]["ns-a"]["converged"] is False
 
     def test_late_entrant_namespace_joins_the_scope(self):
         # Discovery: poll 1 sees only ns-a's plan, poll 2 onward sees ns-b's
