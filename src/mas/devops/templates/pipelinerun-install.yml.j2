@@ -264,6 +264,22 @@ spec:
       value: "{{ eventstreams_retention }}"
     - name: eventstreams_create_manage_jms_topics
       value: "{{ eventstreams_create_manage_jms_topics }}"
+  {%- elif kafka_provider == "confluent" %}
+
+    # Dependencies - Confluent Kafka
+    # -------------------------------------------------------------------------
+    - name: confluent_bootstrap_servers
+      value: "{{ confluent_bootstrap_servers }}"
+    - name: confluent_api_key
+      value: "{{ confluent_api_key }}"
+    - name: confluent_api_secret
+      value: "{{ confluent_api_secret }}"
+    - name: confluent_sasl_mechanism
+      value: "{{ confluent_sasl_mechanism }}"
+    - name: confluent_cluster_name
+      value: "{{ confluent_cluster_name }}"
+    - name: confluent_ca_cert
+      value: "{{ confluent_ca_cert }}"
   {%- endif %}
 {%- endif %}
 {%- if cpd_product_version is defined and cpd_product_version != "" %}
