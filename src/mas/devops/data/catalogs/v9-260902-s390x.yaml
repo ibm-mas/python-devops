@@ -6,6 +6,7 @@
 # so we need to use the CASE bundle mirror process still.
 
 catalog_digest: sha256:c5d1bb87e7ffb1de7b35b8dac2ded22cf0f734e523a5154fd173f4fd66ebbab8
+catalog_published: true
 
 ocp_compatibility:
 - "4.16"
@@ -76,4 +77,7 @@ editorial:
     details:
     - IBM Maximo Application Suite Core Platform [v9.1.22](https://www.ibm.com/support/pages/node/7286040)
     - IBM Maximo Manage [v9.1.22](https://www.ibm.com/support/pages/node/7286040)
+  known_issues:
+    - title: "Known Limitation: Explainable Anomaly Detection on CPD 5.3.1. Starting with CPD 5.3.1, Predict Explainable Anomaly Detection notebooks will fail when the WML Explainability shadow-function pod exceeds its configured ephemeral storage limit, resulting in pod eviction and notebook execution failures. This limitation is associated with the ephemeral storage constraints introduced in CPD 5.3.x. Workaround: CPD 5.4.0 provides configurable ephemeral storage settings to address this limitation. With the appropriate storage configuration, Predict Explainable Anomaly Detection notebooks will run successfully on CPD 5.4.0. For more information, refer to the CPD 5.3.x WML known issues: https://www.ibm.com/docs/en/software-hub/5.3.x?topic=issues-watson-machine-learning#wml_known_issues__batch-large-files-fail and CPD 5.4.x ephemeral storage configuration documentation : https://www.ibm.com/docs/en/software-hub/5.4.x?topic=administering-configuring-ephemeral-storage"
+    - title: A Known issue (DT499705) After moving a rotating asset from an operating location to a storeroom bin using Move,Modify Asset, the inventory balance (INVBALANCES) may not be updated correctly. As a result, the bin balance may not increase, or the bin record may not be created. This issue was encountered in the v9-260625 catalog and remediated in the v9-260924 catalog. Affected versions 9.0.27 to 9.0.29, 9.1.19 to 9.1.22, and 9.2.0 to 9.2.2) If you use Move,Modify Asset for rotating assets, avoid upgrading to the affected versions. Upgrade to a fixed version or a later available version 9.0.32, 9.1.25, or 9.2.4.
     

@@ -9,6 +9,7 @@
 # *****************************************************************************
 
 import logging
+import json
 import re
 import yaml
 import base64
@@ -40,6 +41,35 @@ from .ocp import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def apiErrorMessage(e: Exception) -> str:
+    """
+    Extract the most useful error message from a Kubernetes API exception.
+
+    The dynamic client captures the API server's response body, which contains the actual failure
+    details (for example why a resource failed admission validation), but its default string
+    representation leads with the HTTP response headers -- truncating str(e) at 150-200 characters
+    cuts the message off before the body is ever reached.  Prefer the parsed body message (via
+    DynamicApiError.summary() or the JSON message field of ApiException.body), falling back to the
+    full string representation when no body is available.
+    """
+    summary = getattr(e, "summary", None)
+    if callable(summary):
+        try:
+            return summary()
+        except Exception:
+            pass
+    body = getattr(e, "body", None)
+    if isinstance(body, str) and body.strip():
+        try:
+            message = json.loads(body).get("message")
+            if message:
+                return message
+        except ValueError:
+            pass
+        return body
+    return str(e)
 
 
 def installOpenShiftPipelines(dynClient: DynamicClient, customStorageClassName: str = None) -> bool:
@@ -526,20 +556,32 @@ def updateTektonDefinitions(dynClient: DynamicClient, namespace: str, yamlFile: 
                     totalWait = waitTime + jitter
 
                     logger.warning(
-                        f"Transient error applying {kind}/{name} " f"(attempt {attempt + 1}/{maxRetries}): {str(e)[:150]}. " f"Retrying in {totalWait:.1f}s..."
+                        f"Transient error applying {kind}/{name} "
+                        f"(attempt {attempt + 1}/{maxRetries}): {apiErrorMessage(e)[:150]}. "
+                        f"Retrying in {totalWait:.1f}s..."
                     )
                     sleep(totalWait)
                 else:
                     # Exhausted retries or non-retryable error - fail immediately
                     if isRetryable:
-                        logger.error(f"Failed to apply {kind}/{name} after {maxRetries} attempts. " f"Last error: {e.status} - {str(e)[:200]}")
+                        logger.error(
+                            f"Failed to apply {kind}/{name} after {maxRetries} attempts "
+                            f"({appliedCount} resources applied successfully before this failure). "
+                            f"Last error: {e.status} - {apiErrorMessage(e)}"
+                        )
                     else:
-                        logger.error(f"Failed to apply {kind}/{name}: {e.status} - {str(e)[:200]}")
-                    raise ApiException(f"Failed to apply Tekton resource {kind}/{name} after {appliedCount} successful applications")
+                        logger.error(
+                            f"Failed to apply {kind}/{name} ({appliedCount} resources applied successfully before this failure): {e.status} - {apiErrorMessage(e)}"
+                        )
+                    # Re-raise the original exception so the API server's status, reason and response body
+                    # (containing the actual validation failure) reach the caller intact -- constructing a
+                    # new ApiException from a message string discards them all, rendering at the CLI as
+                    # "[Failed to apply Tekton resource ...:None] None"
+                    raise
 
             except Exception as e:
                 # Catch any other unexpected errors - fail immediately
-                logger.error(f"Unexpected error applying {kind}/{name}: {type(e).__name__} - {str(e)[:200]}")
+                logger.error(f"Unexpected error applying {kind}/{name}: {type(e).__name__} - {apiErrorMessage(e)}")
                 raise
 
     # All resources applied successfully
@@ -1374,38 +1416,29 @@ def testCLI() -> None:
     # fi
 
 
-def launchUpgradePipeline(
-    dynClient: DynamicClient,
-    instanceId: str,
-    skipPreCheck: bool = False,
-    masChannel: str = "",
-    params: dict = {},
-) -> str:
+def launchUpgradePipeline(dynClient: DynamicClient, params: dict) -> str:
     """
     Create a PipelineRun to upgrade the chosen MAS instance
+
+    Parameters:
+        dynClient (DynamicClient): OpenShift Dynamic Client
+        params (dict): PipelineRun parameters. ``mas_instance_id`` and ``mas_channel``
+            (the channel to upgrade to) are required -- the target channel must be an
+            explicit choice, auto-selecting the next release is not supported. The
+            remaining parameters (``skip_pre_check`` and the others) are optional (the
+            pipeline's own defaults apply when they are not set)
+
+    Returns:
+        str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        ValueError: If ``mas_channel`` is missing or empty
     """
+    instanceId = params["mas_instance_id"]
+    if not params.get("mas_channel"):
+        raise ValueError("mas_channel is required: the upgrade target channel must be an explicit choice (auto-selecting the next release is not supported)")
     namespace = f"mas-{instanceId}-pipelines"
-    timestamp = datetime.now().strftime("%y%m%d-%H%M")
-    # Create the PipelineRun
-    templateDir = path.join(path.abspath(path.dirname(__file__)), "templates")
-    env = Environment(loader=FileSystemLoader(searchpath=templateDir))
-    template = env.get_template("pipelinerun-upgrade.yml.j2")
-    renderedTemplate = template.render(
-        timestamp=timestamp,
-        mas_instance_id=instanceId,
-        skip_pre_check=skipPreCheck,
-        mas_channel=masChannel,
-        **params,
-    )
-    logger.debug(renderedTemplate)
-    pipelineRun = yaml.safe_load(renderedTemplate)
-    applyResource(
-        dynClient=dynClient,
-        apiVersion="tekton.dev/v1",
-        kind="PipelineRun",
-        body=pipelineRun,
-        namespace=namespace,
-    )
+    timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-upgrade", params)
 
     pipelineURL = f"{getConsoleURL(dynClient)}/k8s/ns/mas-{instanceId}-pipelines/tekton.dev~v1beta1~PipelineRun/{instanceId}-upgrade-{timestamp}"
     return pipelineURL
@@ -1656,38 +1689,32 @@ def launchRestorePipeline(dynClient: DynamicClient, params: dict) -> str:
     return pipelineURL
 
 
-def launchAiServiceUpgradePipeline(
-    dynClient: DynamicClient,
-    aiserviceInstanceId: str,
-    skipPreCheck: bool = False,
-    aiserviceChannel: str = "",
-    params: dict = {},
-) -> str:
+def launchAiServiceUpgradePipeline(dynClient: DynamicClient, params: dict) -> str:
     """
     Create a PipelineRun to upgrade the chosen AI Service instance
+
+    Parameters:
+        dynClient (DynamicClient): OpenShift Dynamic Client
+        params (dict): PipelineRun parameters. ``aiservice_instance_id`` and
+            ``aiservice_channel`` (the channel to upgrade to) are required -- the
+            target channel must be an explicit choice, auto-selecting the next release
+            is not supported. The remaining parameters (``skip_pre_check`` and the
+            others) are optional (the pipeline's own defaults apply when they are
+            not set)
+
+    Returns:
+        str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        ValueError: If ``aiservice_channel`` is missing or empty
     """
+    aiserviceInstanceId = params["aiservice_instance_id"]
+    if not params.get("aiservice_channel"):
+        raise ValueError(
+            "aiservice_channel is required: the upgrade target channel must be an explicit choice (auto-selecting the next release is not supported)"
+        )
     namespace = f"aiservice-{aiserviceInstanceId}-pipelines"
-    timestamp = datetime.now().strftime("%y%m%d-%H%M")
-    # Create the PipelineRun
-    templateDir = path.join(path.abspath(path.dirname(__file__)), "templates")
-    env = Environment(loader=FileSystemLoader(searchpath=templateDir))
-    template = env.get_template("pipelinerun-aiservice-upgrade.yml.j2")
-    renderedTemplate = template.render(
-        timestamp=timestamp,
-        aiservice_instance_id=aiserviceInstanceId,
-        skip_pre_check=skipPreCheck,
-        aiservice_channel=aiserviceChannel,
-        **params,
-    )
-    logger.debug(renderedTemplate)
-    pipelineRun = yaml.safe_load(renderedTemplate)
-    applyResource(
-        dynClient=dynClient,
-        apiVersion="tekton.dev/v1",
-        kind="PipelineRun",
-        body=pipelineRun,
-        namespace=namespace,
-    )
+    timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-aiservice-upgrade", params)
 
     pipelineURL = (
         f"{getConsoleURL(dynClient)}/k8s/ns/aiservice-{aiserviceInstanceId}-pipelines/tekton.dev~v1beta1~PipelineRun/{aiserviceInstanceId}-upgrade-{timestamp}"
@@ -1792,15 +1819,15 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
                         # Exhausted all retries
                         logger.error(
                             f"Failed to apply RBAC resource {kind}/{name} after {max_retries} attempts. "
-                            f"API server may be unavailable. Last error: {e.status} - {str(e)[:200]}"
+                            f"API server may be unavailable. Last error: {e.status} - {apiErrorMessage(e)}"
                         )
                         raise
                     else:
                         # Non-retryable error (permissions, invalid resource, etc.)
-                        logger.error(f"Failed to apply RBAC resource {kind}/{name}: {e.status} - {str(e)[:200]}")
+                        logger.error(f"Failed to apply RBAC resource {kind}/{name}: {e.status} - {apiErrorMessage(e)}")
                         raise
 
                 except Exception as e:
                     # Catch any other unexpected errors
-                    logger.error(f"Unexpected error applying RBAC resource {kind}/{name}: {type(e).__name__} - {str(e)[:200]}")
+                    logger.error(f"Unexpected error applying RBAC resource {kind}/{name}: {type(e).__name__} - {apiErrorMessage(e)}")
                     raise
