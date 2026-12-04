@@ -585,4 +585,306 @@ def test_manual_approval_filters_by_subscription_ownership(
     # and ignored the one from the other subscription
 
 
+def fake_clock(step=10.0):
+    """A time() replacement advancing by a fixed step on every call.
+
+    Timeout logic can then be exercised with sleep mocked out: each deadline
+    check advances the clock, so a timeout of 30s with a 10s step expires
+    after three checks.
+    """
+    state = [0.0]
+
+    def tick():
+        state[0] += step
+        return state[0]
+
+    return tick
+
+
+def basic_subscription_api():
+    """A Subscription API mock whose label-selected get returns nothing once
+    (so the subscription is created), then the ready subscription."""
+    sub_api = Mock()
+
+    subscription = Mock()
+    subscription.metadata.name = "test-operator"
+    subscription.status = Mock()
+    subscription.status.state = "AtLatestKnown"
+    subscription.status.installedCSV = "test-operator.v1.0.0"
+
+    def sub_get_side_effect(*args, **kwargs):
+        if "label_selector" in kwargs:
+            if not hasattr(sub_get_side_effect, "called"):
+                sub_get_side_effect.called = True
+                return MockResourceList([])
+            return MockResourceList([subscription])
+        elif "name" in kwargs:
+            return subscription
+        return MockResourceList([])
+
+    sub_api.get.side_effect = sub_get_side_effect
+    sub_api.apply.return_value = Mock()
+    return sub_api
+
+
+@patch("mas.devops.olm.createNamespace")
+@patch("mas.devops.olm.ensureOperatorGroupExists")
+@patch("mas.devops.olm.getPackageManifest")
+@patch("mas.devops.olm.sleep")
+def test_timeout_when_no_installplan_generated(
+    mock_sleep,
+    mock_get_manifest,
+    mock_ensure_og,
+    mock_create_ns,
+    mock_dyn_client,
+    mock_env,
+):
+    """
+    Test that applySubscription fails with an actionable error when OLM never
+    generates an InstallPlan (for example when the package cannot be resolved
+    from the catalog source): the generation wait is bounded by the timeout
+    instead of polling forever.
+    """
+    mock_get_manifest.return_value = Mock(status=Mock(defaultChannel="stable", catalogSource="test-catalog"))
+
+    sub_api = basic_subscription_api()
+
+    # The InstallPlan label selector never returns anything
+    install_plan_api = Mock()
+    install_plan_api.get.return_value = MockResourceList([])
+
+    mock_dyn_client.resources.get.side_effect = lambda **kwargs: {
+        ("operators.coreos.com/v1alpha1", "Subscription"): sub_api,
+        ("operators.coreos.com/v1alpha1", "InstallPlan"): install_plan_api,
+    }.get((kwargs.get("api_version"), kwargs.get("kind")))
+
+    with patch("mas.devops.olm.Environment", return_value=mock_env):
+        with patch("mas.devops.olm.time", new=fake_clock(step=10.0)):
+            with pytest.raises(olm.OLMException, match="Found 0 InstallPlans"):
+                olm.applySubscription(
+                    mock_dyn_client,
+                    "test-namespace",
+                    "test-operator",
+                    packageChannel="stable",
+                    installPlanApproval="Automatic",
+                    timeout=30,
+                )
+
+
+@patch("mas.devops.olm.createNamespace")
+@patch("mas.devops.olm.ensureOperatorGroupExists")
+@patch("mas.devops.olm.getPackageManifest")
+@patch("mas.devops.olm.sleep")
+def test_timeout_waiting_for_installplan_completion(
+    mock_sleep,
+    mock_get_manifest,
+    mock_ensure_og,
+    mock_create_ns,
+    mock_dyn_client,
+    mock_env,
+):
+    """
+    Test that applySubscription raises OLMTimeoutError when an InstallPlan never
+    completes (here: stuck in RequiresApproval under the default "wait" mode
+    with nobody approving it out-of-band) before the timeout expires.
+    """
+    mock_get_manifest.return_value = Mock(status=Mock(defaultChannel="stable", catalogSource="test-catalog"))
+
+    sub_api = basic_subscription_api()
+
+    install_plan_api = Mock()
+    install_plan = MockResource(
+        name="install-plan-1",
+        labels={"operators.coreos.com/test-operator.test-namespace": ""},
+        csv_names=["test-operator.v1.0.0"],
+        phase="RequiresApproval",
+    )
+
+    def get_side_effect(*args, **kwargs):
+        if "label_selector" in kwargs:
+            return MockResourceList([install_plan])
+        return install_plan
+
+    install_plan_api.get.side_effect = get_side_effect
+
+    mock_dyn_client.resources.get.side_effect = lambda **kwargs: {
+        ("operators.coreos.com/v1alpha1", "Subscription"): sub_api,
+        ("operators.coreos.com/v1alpha1", "InstallPlan"): install_plan_api,
+    }.get((kwargs.get("api_version"), kwargs.get("kind")))
+
+    with patch("mas.devops.olm.Environment", return_value=mock_env):
+        with patch("mas.devops.olm.time", new=fake_clock(step=10.0)):
+            with pytest.raises(olm.OLMTimeoutError, match="Timed out after 30s waiting for InstallPlan install-plan-1"):
+                olm.applySubscription(
+                    mock_dyn_client,
+                    "test-namespace",
+                    "test-operator",
+                    packageChannel="stable",
+                    installPlanApproval="Manual",
+                    timeout=30,
+                )
+
+
+@patch("mas.devops.olm.createNamespace")
+@patch("mas.devops.olm.ensureOperatorGroupExists")
+@patch("mas.devops.olm.getPackageManifest")
+@patch("mas.devops.olm.sleep")
+def test_timeout_waiting_for_subscription_completion(
+    mock_sleep,
+    mock_get_manifest,
+    mock_ensure_og,
+    mock_create_ns,
+    mock_dyn_client,
+    mock_env,
+):
+    """
+    Test that applySubscription raises OLMTimeoutError when the Subscription
+    never reaches a ready state before the timeout expires.
+    """
+    mock_get_manifest.return_value = Mock(status=Mock(defaultChannel="stable", catalogSource="test-catalog"))
+
+    sub_api = Mock()
+
+    subscription = Mock()
+    subscription.metadata.name = "test-operator"
+    subscription.status = Mock()
+    subscription.status.state = "UpgradePending"
+    subscription.status.installedCSV = "test-operator.v1.0.0"
+
+    def sub_get_side_effect(*args, **kwargs):
+        if "label_selector" in kwargs:
+            if not hasattr(sub_get_side_effect, "called"):
+                sub_get_side_effect.called = True
+                return MockResourceList([])
+            return MockResourceList([subscription])
+        elif "name" in kwargs:
+            return subscription
+        return MockResourceList([])
+
+    sub_api.get.side_effect = sub_get_side_effect
+    sub_api.apply.return_value = Mock()
+
+    install_plan_api = Mock()
+    install_plan = MockResource(
+        name="install-plan-1",
+        labels={"operators.coreos.com/test-operator.test-namespace": ""},
+        csv_names=["test-operator.v1.0.0"],
+        phase="Complete",
+    )
+
+    def get_side_effect(*args, **kwargs):
+        if "label_selector" in kwargs:
+            return MockResourceList([install_plan])
+        return install_plan
+
+    install_plan_api.get.side_effect = get_side_effect
+
+    mock_dyn_client.resources.get.side_effect = lambda **kwargs: {
+        ("operators.coreos.com/v1alpha1", "Subscription"): sub_api,
+        ("operators.coreos.com/v1alpha1", "InstallPlan"): install_plan_api,
+    }.get((kwargs.get("api_version"), kwargs.get("kind")))
+
+    with patch("mas.devops.olm.Environment", return_value=mock_env):
+        with patch("mas.devops.olm.time", new=fake_clock(step=10.0)):
+            with pytest.raises(olm.OLMTimeoutError, match="Timed out after 30s waiting for Subscription test-operator"):
+                olm.applySubscription(
+                    mock_dyn_client,
+                    "test-namespace",
+                    "test-operator",
+                    packageChannel="stable",
+                    installPlanApproval="Automatic",
+                    timeout=30,
+                )
+
+
+@patch("mas.devops.olm.createNamespace")
+@patch("mas.devops.olm.ensureOperatorGroupExists")
+@patch("mas.devops.olm.getPackageManifest")
+@patch("mas.devops.olm.sleep")
+def test_multiple_installplans_without_starting_csv_selects_owned_plan(
+    mock_sleep,
+    mock_get_manifest,
+    mock_ensure_og,
+    mock_create_ns,
+    mock_dyn_client,
+    mock_env,
+):
+    """
+    Test that when the label selector returns multiple InstallPlans and no
+    startingCSV is set, applySubscription disambiguates by subscription
+    ownership rather than blindly using the first label-selected plan.
+    """
+    mock_get_manifest.return_value = Mock(status=Mock(defaultChannel="stable", catalogSource="test-catalog"))
+
+    sub_api = basic_subscription_api()
+
+    install_plan_api = Mock()
+
+    # Two label-selected plans: a stale completed one first, and the plan the
+    # subscription is currently working on (owned by this subscription)
+    stale_install_plan = MockResource(
+        name="install-plan-stale",
+        labels={"operators.coreos.com/test-operator.test-namespace": ""},
+        csv_names=["test-operator.v0.9.0"],
+        phase="Complete",
+    )
+    owned_install_plan = MockResource(
+        name="install-plan-owned",
+        labels={},
+        owner_refs=[create_owner_ref("Subscription", "test-operator")],
+        csv_names=["test-operator.v1.0.0"],
+        phase="Installing",
+    )
+    owned_install_plan_complete = MockResource(
+        name="install-plan-owned",
+        labels={},
+        owner_refs=[create_owner_ref("Subscription", "test-operator")],
+        csv_names=["test-operator.v1.0.0"],
+        phase="Complete",
+    )
+
+    def get_side_effect(*args, **kwargs):
+        if "label_selector" in kwargs:
+            return MockResourceList([stale_install_plan, owned_install_plan])
+        elif "name" in kwargs:
+            # Get by name (the completion wait) returns the owned plan, complete
+            return owned_install_plan_complete
+        else:
+            # Query all InstallPlans in the namespace
+            return MockResourceList(
+                [
+                    owned_install_plan,
+                    MockResource(
+                        name="install-plan-other",
+                        labels={},
+                        owner_refs=[create_owner_ref("Subscription", "other-operator")],
+                        csv_names=["test-operator.v1.0.0"],
+                        phase="Complete",
+                    ),
+                ]
+            )
+
+    install_plan_api.get.side_effect = get_side_effect
+
+    mock_dyn_client.resources.get.side_effect = lambda **kwargs: {
+        ("operators.coreos.com/v1alpha1", "Subscription"): sub_api,
+        ("operators.coreos.com/v1alpha1", "InstallPlan"): install_plan_api,
+    }.get((kwargs.get("api_version"), kwargs.get("kind")))
+
+    with patch("mas.devops.olm.Environment", return_value=mock_env):
+        olm.applySubscription(
+            mock_dyn_client,
+            "test-namespace",
+            "test-operator",
+            packageChannel="stable",
+            installPlanApproval="Automatic",
+        )
+
+    # The completion wait must have polled the subscription-owned plan, not the
+    # stale label-selected one
+    waited_on = [call_args[1]["name"] for call_args in install_plan_api.get.call_args_list if "name" in call_args[1]]
+    assert "install-plan-owned" in waited_on, "Should have selected the subscription-owned InstallPlan"
+    assert "install-plan-stale" not in waited_on, "Should not have waited on the stale label-selected InstallPlan"
+
+
 # Made with Bob
