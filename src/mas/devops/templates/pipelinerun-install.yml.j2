@@ -1031,6 +1031,8 @@ spec:
     # -------------------------------------------------------------------------
     - name: aiservice_llm_provider
       value: "{{ aiservice_llm_provider | default('') }}"
+    - name: aiservice_llm_api_format
+      value: "{{ aiservice_llm_api_format | default('') }}"
     - name: aiservice_llm_model_id
       value: "{{ aiservice_llm_model_id | default('') }}"
     - name: aiservice_llm_client_id

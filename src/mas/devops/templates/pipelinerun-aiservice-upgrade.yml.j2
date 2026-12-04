@@ -33,6 +33,23 @@ spec:
     - name: skip_pre_check
       value: "{{ skip_pre_check }}"
 {%- endif %}
+
+{%- if aiservice_llm_provider is defined and aiservice_llm_provider != "" %}
+    # LLM provider (merged into the existing tenant secrets)
+    # -------------------------------------------------------------------------
+    - name: aiservice_llm_provider
+      value: "{{ aiservice_llm_provider }}"
+    - name: aiservice_llm_api_format
+      value: "{{ aiservice_llm_api_format | default('') }}"
+    - name: aiservice_llm_model_id
+      value: "{{ aiservice_llm_model_id | default('') }}"
+    - name: aiservice_llm_client_id
+      value: "{{ aiservice_llm_client_id | default('') }}"
+    - name: aiservice_llm_client_secret
+      value: "{{ aiservice_llm_client_secret | default('') }}"
+    - name: aiservice_llm_refresh_token
+      value: "{{ aiservice_llm_refresh_token | default('') }}"
+{%- endif %}
   workspaces:
     # The generated configuration files
     # -------------------------------------------------------------------------
