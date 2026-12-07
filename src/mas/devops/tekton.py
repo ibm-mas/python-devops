@@ -1695,17 +1695,20 @@ def launchAiServiceUpgradePipeline(
     return pipelineURL
 
 
-def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str) -> None:
+def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str, apps: list[str] | None = None) -> None:
     """
-    Apply the minimal install RBAC bundle for a MAS instance.
+    Apply a minimal RBAC bundle for a MAS instance.
 
-    The bundle is defined by the kustomization under cli/rbac/install and creates the install-user and install-pipeline service accounts
-    and their associated role bindings.
+    The bundle is defined by the kustomization under cli/rbac/<action> (for example install or upgrade) and creates the user and
+    pipeline service accounts and their associated role bindings.
 
     Parameters:
         dynClient (DynamicClient): OpenShift Dynamic Client
         instanceId (str): MAS instance ID used to render the RBAC templates
         installRBACDir (str): Path to the directory containing the RBAC kustomization and templates
+        apps (list[str], optional): When set, resources in the namespace of any application (mas-<instanceId>-<app>) that is not in this
+            list are skipped, including the Namespace itself.  The core and pipelines namespaces are never filtered.  When None every
+            resource in the bundle is applied.
 
     Returns:
         None
@@ -1742,6 +1745,15 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
             metadata = resourceBody.get("metadata", {})
             name = metadata.get("name", "<unnamed>")
             namespace = metadata.get("namespace")
+
+            if apps is not None:
+                scope = name if kind == "Namespace" else namespace
+                appPrefix = f"mas-{instanceId}-"
+                if scope and scope.startswith(appPrefix):
+                    app = scope[len(appPrefix) :]
+                    if app not in ("core", "pipelines") and app not in apps:
+                        logger.info(f"Skipping RBAC resource {kind}/{name}: application '{app}' is not selected")
+                        continue
 
             logger.debug(f"Applying RBAC resource {kind}/{name} in namespace {namespace} for instance {instanceId}")
 
