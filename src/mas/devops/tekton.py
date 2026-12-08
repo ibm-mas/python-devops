@@ -1454,9 +1454,12 @@ def launchUninstallPipeline(
     uninstallDRO: bool = False,
     uninstallMongoDb: bool = False,
     uninstallSLS: bool = False,
+    serviceAccountName: str = "",
 ) -> str:
     """
     Create a PipelineRun to uninstall the chosen MAS instance (and selected dependencies)
+
+    If serviceAccountName is not set the PipelineRun runs as the default 'pipeline' service account.
     """
     namespace = f"mas-{instanceId}-pipelines"
     timestamp = datetime.now().strftime("%y%m%d-%H%M")
@@ -1476,6 +1479,7 @@ def launchUninstallPipeline(
     renderedTemplate = template.render(
         timestamp=timestamp,
         mas_instance_id=instanceId,
+        service_account_name=serviceAccountName,
         grafana_action=grafanaAction,
         cert_manager_action=certManagerAction,
         ibm_catalogs_action=ibmCatalogAction,
