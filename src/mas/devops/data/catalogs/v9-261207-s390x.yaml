@@ -5,7 +5,7 @@
 # catalog itself, but not everything in the catalog supports this yet (including MAS)
 # so we need to use the CASE bundle mirror process still.
 
-catalog_digest: sha256:de19a88c382a94596ca59ed59f49745a2d8601fa955f68ca4f42d418fb156f47
+catalog_digest: sha256:64c6f00df262533db2eae8e61fb9e13703713a251fa814bfe6d786343f62ba49
 
 ocp_compatibility:
 - "4.18"
