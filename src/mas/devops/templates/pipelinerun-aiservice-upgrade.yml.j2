@@ -49,6 +49,8 @@ spec:
       value: "{{ aiservice_llm_client_secret | default('') }}"
     - name: aiservice_llm_refresh_token
       value: "{{ aiservice_llm_refresh_token | default('') }}"
+    - name: aiservice_watsonxai_url
+      value: "{{ aiservice_watsonxai_url | default('') }}"
 {%- endif %}
   workspaces:
     # The generated configuration files
