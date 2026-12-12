@@ -13,6 +13,7 @@ import json
 from time import sleep
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import (
+    ApiException,
     NotFoundError,
     ResourceNotFoundError,
     UnauthorizedError,
@@ -203,6 +204,7 @@ def getAppsSubscriptionChannel(dynClient: DynamicClient, instanceId: str) -> lis
 
     This function queries the Operator Lifecycle Manager subscriptions for each known
     MAS application and returns a list of installed applications with their update channels.
+    Gracefully handles missing namespaces and minimal RBAC permission boundaries.
 
     Args:
         dynClient (DynamicClient): OpenShift dynamic client for cluster API interactions.
@@ -212,20 +214,26 @@ def getAppsSubscriptionChannel(dynClient: DynamicClient, instanceId: str) -> lis
         list: List of dictionaries with 'appId' and 'channel' keys for each installed app.
               Returns empty list if no apps are found or if errors occur.
     """
-    try:
-        installedApps = []
-        for appId in APP_IDS:
-            appSubscription = getSubscription(dynClient, f"mas-{instanceId}-{appId}", f"ibm-mas-{appId}")
+    if not instanceId:
+        logger.debug("No instanceId provided to getAppsSubscriptionChannel; returning empty list")
+        return []
+
+    installedApps = []
+    for appId in APP_IDS:
+        namespace = f"mas-{instanceId}-{appId}"
+        try:
+            appSubscription = getSubscription(dynClient, namespace, f"ibm-mas-{appId}")
             if appSubscription is not None:
                 installedApps.append({"appId": appId, "channel": appSubscription.spec.channel})
-        return installedApps
-    except NotFoundError:
-        return []
-    except ResourceNotFoundError:
-        return []
-    except UnauthorizedError:
-        logger.error("Error: Unable to get MAS app subscriptions due to failed authorization: {e}")
-        return []
+        except (NotFoundError, ResourceNotFoundError):
+            logger.debug(f"Subscription or namespace not found for app '{appId}' in namespace '{namespace}'")
+        except (UnauthorizedError, ApiException) as e:
+            # Under minimal RBAC, uninstalled application namespaces have no role bindings for the user
+            logger.debug(f"Not authorized to check subscription for app '{appId}' in namespace '{namespace}': {e}")
+        except Exception as e:
+            logger.warning(f"Unexpected error checking subscription for app '{appId}' in namespace '{namespace}': {e}")
+
+    return installedApps
 
 
 def getInstalledApps(dynClient: DynamicClient, instanceId: str) -> list:
@@ -245,6 +253,10 @@ def getInstalledApps(dynClient: DynamicClient, instanceId: str) -> list:
     Returns:
         list: List of app IDs including 'core' (e.g., ['core', 'manage', 'iot'])
     """
+    if not instanceId:
+        logger.debug("No instanceId provided to getInstalledApps; returning empty list")
+        return []
+
     # Always include core for RBAC application
     installedApps = ["core"]
 
