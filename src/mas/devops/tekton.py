@@ -33,6 +33,7 @@ from .ocp import (
     crdExists,
     getClusterVersion,
     getConsoleURL,
+    getNamespace,
     getStorageClasses,
     getStorageClassVolumeBindingMode,
     waitForCRD,
@@ -1726,7 +1727,9 @@ def launchAiServiceUpgradePipeline(dynClient: DynamicClient, params: dict) -> st
     return pipelineURL
 
 
-def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str, apps: list[str] | None = None) -> None:
+def prepareInstallRBAC(
+    dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str, apps: list[str] | None = None, skipMissingNamespaces: bool = False
+) -> None:
     """
     Apply a minimal RBAC bundle for a MAS instance.
 
@@ -1740,6 +1743,8 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
         apps (list[str], optional): When set, resources in the namespace of any application (mas-<instanceId>-<app>) that is not in this
             list are skipped, including the Namespace itself.  The core and pipelines namespaces are never filtered.  When None every
             resource in the bundle is applied.
+        skipMissingNamespaces (bool, optional): When True, any namespaced resource whose namespace does not exist on the cluster is skipped. 
+            Namespaces created by the bundle itself are applied first and so are never skipped. Defaults to False, which applies every resource.
 
     Returns:
         None
@@ -1756,6 +1761,7 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
         kustomization = yaml.safe_load(file)
 
     env = Environment()
+    namespaceExists: dict[str, bool] = {}
     for resourcePath in kustomization.get("resources", []):
         manifestFile = path.join(installRBACDir, resourcePath)
         if not path.isfile(manifestFile):
@@ -1785,6 +1791,13 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
                     if app not in ("core", "pipelines") and app not in apps:
                         logger.info(f"Skipping RBAC resource {kind}/{name}: application '{app}' is not selected")
                         continue
+
+            if skipMissingNamespaces and namespace is not None:
+                if namespace not in namespaceExists:
+                    namespaceExists[namespace] = bool(getNamespace(dynClient, namespace))
+                if not namespaceExists[namespace]:
+                    logger.info(f"Skipping RBAC resource {kind}/{name}: namespace '{namespace}' does not exist")
+                    continue
 
             logger.debug(f"Applying RBAC resource {kind}/{name} in namespace {namespace} for instance {instanceId}")
 
