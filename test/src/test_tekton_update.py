@@ -8,14 +8,16 @@
 #
 # *****************************************************************************
 
+import json
+
 import pytest
 from unittest.mock import patch, mock_open, MagicMock
 import yaml
 from jinja2 import Environment, FileSystemLoader
-from kubernetes.dynamic.exceptions import ApiException
+from kubernetes.dynamic.exceptions import ApiException, DynamicApiError
 from os import path
 
-from mas.devops.tekton import updateTektonDefinitions, launchUpdatePipeline, launchUpgradePipeline, launchAiServiceUpgradePipeline
+from mas.devops.tekton import updateTektonDefinitions, launchUpdatePipeline, launchUpgradePipeline, launchAiServiceUpgradePipeline, apiErrorMessage
 
 
 class TestUpdateTektonDefinitions:
@@ -180,7 +182,13 @@ class TestUpdateTektonDefinitions:
     @patch("builtins.open", new_callable=mock_open)
     @patch("mas.devops.tekton.yaml.safe_load_all")
     def test_update_tekton_definitions_api_exception(self, mock_yaml_load, mock_file, mock_isfile, mock_apply):
-        """Test ApiException on non-retryable error."""
+        """A non-retryable error re-raises the original exception with the API server's response intact.
+
+        The status, reason and response body (which the CLI surfaces to the user as the actual
+        validation failure) must be preserved -- replacing the exception with a message-only
+        ApiException discards them and renders at the CLI as "[Failed to apply Tekton resource
+        ...:None] None".
+        """
         # Setup
         mock_isfile.return_value = True
         mock_yaml_load.return_value = [
@@ -196,8 +204,16 @@ class TestUpdateTektonDefinitions:
         mock_resource_api = MagicMock()
         mock_dyn_client.resources.get.return_value = mock_resource_api
 
-        # Non-retryable error (e.g., 400 Bad Request)
-        mock_apply.side_effect = ApiException(status=400, reason="Bad Request")
+        # Non-retryable error (e.g., 400 Bad Request carrying the API server's validation message).
+        # ApiException's constructor only sets body/headers from an http_resp, so assign them directly.
+        original = ApiException(status=400, reason="Bad Request")
+        original.body = json.dumps(
+            {
+                "kind": "Status",
+                "message": 'Pipeline.tekton.dev "test-pipeline" is invalid: spec.tasks[0].params[1].value: Invalid value: "non-existent parameter references"',
+            }
+        )
+        mock_apply.side_effect = original
 
         # Execute and verify
         with pytest.raises(ApiException) as exc_info:
@@ -207,7 +223,46 @@ class TestUpdateTektonDefinitions:
                 yamlFile="/path/to/test.yaml",
             )
 
-        assert "Failed to apply Tekton resource" in str(exc_info.value)
+        assert exc_info.value is original
+        assert exc_info.value.status == 400
+        assert exc_info.value.reason == "Bad Request"
+        assert "non-existent parameter references" in exc_info.value.body
+
+
+class TestApiErrorMessage:
+    """Test suite for tekton.apiErrorMessage() -- surfacing the API server's actual failure message.
+
+    The dynamic client's string representation leads with the HTTP response headers, so truncating
+    str(e) cuts the message off before the response body is reached; apiErrorMessage() must dig out
+    the body's message instead.
+    """
+
+    @staticmethod
+    def _apiException(body, headers=None):
+        e = ApiException(status=400, reason="Bad Request")
+        e.body = body
+        e.headers = headers
+        return e
+
+    def test_extracts_message_from_json_body(self):
+        """A JSON response body yields its message field (plain ApiException without summary())."""
+        e = self._apiException(json.dumps({"kind": "Status", "message": "spec: non-existent parameter references"}))
+        assert apiErrorMessage(e) == "spec: non-existent parameter references"
+
+    def test_prefers_dynamic_error_summary(self):
+        """A DynamicApiError's summary() (parsed when Content-Type is application/json) is preferred."""
+        e = self._apiException(json.dumps({"message": "admission webhook denied the request"}), headers={"Content-Type": "application/json"})
+        assert apiErrorMessage(DynamicApiError(e)) == "admission webhook denied the request"
+
+    def test_non_json_body_returned_verbatim(self):
+        """A plain-text body is returned as-is."""
+        e = self._apiException("plain text failure")
+        assert apiErrorMessage(e) == "plain text failure"
+
+    def test_falls_back_to_string_representation(self):
+        """With no body, the exception's string representation is the message."""
+        e = ApiException(status=503, reason="Service Unavailable")
+        assert "Service Unavailable" in apiErrorMessage(e)
 
 
 class TestLaunchUpdatePipelineDb2uKind:

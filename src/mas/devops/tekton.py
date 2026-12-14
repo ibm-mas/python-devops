@@ -9,6 +9,7 @@
 # *****************************************************************************
 
 import logging
+import json
 import re
 import yaml
 import base64
@@ -40,6 +41,35 @@ from .ocp import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def apiErrorMessage(e: Exception) -> str:
+    """
+    Extract the most useful error message from a Kubernetes API exception.
+
+    The dynamic client captures the API server's response body, which contains the actual failure
+    details (for example why a resource failed admission validation), but its default string
+    representation leads with the HTTP response headers -- truncating str(e) at 150-200 characters
+    cuts the message off before the body is ever reached.  Prefer the parsed body message (via
+    DynamicApiError.summary() or the JSON message field of ApiException.body), falling back to the
+    full string representation when no body is available.
+    """
+    summary = getattr(e, "summary", None)
+    if callable(summary):
+        try:
+            return summary()
+        except Exception:
+            pass
+    body = getattr(e, "body", None)
+    if isinstance(body, str) and body.strip():
+        try:
+            message = json.loads(body).get("message")
+            if message:
+                return message
+        except ValueError:
+            pass
+        return body
+    return str(e)
 
 
 def installOpenShiftPipelines(dynClient: DynamicClient, customStorageClassName: str = None) -> bool:
@@ -526,20 +556,32 @@ def updateTektonDefinitions(dynClient: DynamicClient, namespace: str, yamlFile: 
                     totalWait = waitTime + jitter
 
                     logger.warning(
-                        f"Transient error applying {kind}/{name} " f"(attempt {attempt + 1}/{maxRetries}): {str(e)[:150]}. " f"Retrying in {totalWait:.1f}s..."
+                        f"Transient error applying {kind}/{name} "
+                        f"(attempt {attempt + 1}/{maxRetries}): {apiErrorMessage(e)[:150]}. "
+                        f"Retrying in {totalWait:.1f}s..."
                     )
                     sleep(totalWait)
                 else:
                     # Exhausted retries or non-retryable error - fail immediately
                     if isRetryable:
-                        logger.error(f"Failed to apply {kind}/{name} after {maxRetries} attempts. " f"Last error: {e.status} - {str(e)[:200]}")
+                        logger.error(
+                            f"Failed to apply {kind}/{name} after {maxRetries} attempts "
+                            f"({appliedCount} resources applied successfully before this failure). "
+                            f"Last error: {e.status} - {apiErrorMessage(e)}"
+                        )
                     else:
-                        logger.error(f"Failed to apply {kind}/{name}: {e.status} - {str(e)[:200]}")
-                    raise ApiException(f"Failed to apply Tekton resource {kind}/{name} after {appliedCount} successful applications")
+                        logger.error(
+                            f"Failed to apply {kind}/{name} ({appliedCount} resources applied successfully before this failure): {e.status} - {apiErrorMessage(e)}"
+                        )
+                    # Re-raise the original exception so the API server's status, reason and response body
+                    # (containing the actual validation failure) reach the caller intact -- constructing a
+                    # new ApiException from a message string discards them all, rendering at the CLI as
+                    # "[Failed to apply Tekton resource ...:None] None"
+                    raise
 
             except Exception as e:
                 # Catch any other unexpected errors - fail immediately
-                logger.error(f"Unexpected error applying {kind}/{name}: {type(e).__name__} - {str(e)[:200]}")
+                logger.error(f"Unexpected error applying {kind}/{name}: {type(e).__name__} - {apiErrorMessage(e)}")
                 raise
 
     # All resources applied successfully
@@ -1680,17 +1722,20 @@ def launchAiServiceUpgradePipeline(dynClient: DynamicClient, params: dict) -> st
     return pipelineURL
 
 
-def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str) -> None:
+def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str, apps: list[str] | None = None) -> None:
     """
-    Apply the minimal install RBAC bundle for a MAS instance.
+    Apply a minimal RBAC bundle for a MAS instance.
 
-    The bundle is defined by the kustomization under cli/rbac/install and creates the install-user and install-pipeline service accounts
-    and their associated role bindings.
+    The bundle is defined by the kustomization under cli/rbac/<action> (for example install or upgrade) and creates the user and
+    pipeline service accounts and their associated role bindings.
 
     Parameters:
         dynClient (DynamicClient): OpenShift Dynamic Client
         instanceId (str): MAS instance ID used to render the RBAC templates
         installRBACDir (str): Path to the directory containing the RBAC kustomization and templates
+        apps (list[str], optional): When set, resources in the namespace of any application (mas-<instanceId>-<app>) that is not in this
+            list are skipped, including the Namespace itself.  The core and pipelines namespaces are never filtered.  When None every
+            resource in the bundle is applied.
 
     Returns:
         None
@@ -1727,6 +1772,15 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
             metadata = resourceBody.get("metadata", {})
             name = metadata.get("name", "<unnamed>")
             namespace = metadata.get("namespace")
+
+            if apps is not None:
+                scope = name if kind == "Namespace" else namespace
+                appPrefix = f"mas-{instanceId}-"
+                if scope and scope.startswith(appPrefix):
+                    app = scope[len(appPrefix) :]
+                    if app not in ("core", "pipelines") and app not in apps:
+                        logger.info(f"Skipping RBAC resource {kind}/{name}: application '{app}' is not selected")
+                        continue
 
             logger.debug(f"Applying RBAC resource {kind}/{name} in namespace {namespace} for instance {instanceId}")
 
@@ -1777,15 +1831,15 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
                         # Exhausted all retries
                         logger.error(
                             f"Failed to apply RBAC resource {kind}/{name} after {max_retries} attempts. "
-                            f"API server may be unavailable. Last error: {e.status} - {str(e)[:200]}"
+                            f"API server may be unavailable. Last error: {e.status} - {apiErrorMessage(e)}"
                         )
                         raise
                     else:
                         # Non-retryable error (permissions, invalid resource, etc.)
-                        logger.error(f"Failed to apply RBAC resource {kind}/{name}: {e.status} - {str(e)[:200]}")
+                        logger.error(f"Failed to apply RBAC resource {kind}/{name}: {e.status} - {apiErrorMessage(e)}")
                         raise
 
                 except Exception as e:
                     # Catch any other unexpected errors
-                    logger.error(f"Unexpected error applying RBAC resource {kind}/{name}: {type(e).__name__} - {str(e)[:200]}")
+                    logger.error(f"Unexpected error applying RBAC resource {kind}/{name}: {type(e).__name__} - {apiErrorMessage(e)}")
                     raise
