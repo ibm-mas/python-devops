@@ -65,6 +65,10 @@ couchdb_version: 1.0.13  # Operator version 2.2.1 (1.0.13) sticking with 1.0.13
 # -----------------------------------------------------------------------------
 minio_version: RELEASE.2025-06-13T11-33-47Z
 minio_extras_version: 1.0.0
+aiservice_s3_provider_default: ceph
+# Tooling used to back up MinIO and restore it into ODF (minio and cos_bucket roles)
+minio_mc_version: RELEASE.2025-08-13T08-35-41Z
+ubi_image: registry.access.redhat.com/ubi9/ubi:9.3-1476
 
 # Dependencies - MongoDB
 # -----------------------------------------------------------------------------
