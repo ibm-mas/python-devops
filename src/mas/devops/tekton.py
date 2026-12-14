@@ -1743,7 +1743,7 @@ def prepareInstallRBAC(
         apps (list[str], optional): When set, resources in the namespace of any application (mas-<instanceId>-<app>) that is not in this
             list are skipped, including the Namespace itself.  The core and pipelines namespaces are never filtered.  When None every
             resource in the bundle is applied.
-        skipMissingNamespaces (bool, optional): When True, any namespaced resource whose namespace does not exist on the cluster is skipped. 
+        skipMissingNamespaces (bool, optional): When True, any namespaced resource whose namespace does not exist on the cluster is skipped.
             Namespaces created by the bundle itself are applied first and so are never skipped. Defaults to False, which applies every resource.
 
     Returns:
