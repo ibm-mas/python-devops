@@ -75,6 +75,17 @@ mongo_extras_version_6: 6.0.12
 mongo_extras_version_7: 7.0.23
 mongo_extras_version_8: 8.0.38  # Updated
 
+# Dependencies - Kafka
+# -----------------------------------------------------------------------------
+# Both Strimzi and AMQ Streams are provided through the Red Hat Operator Catalog. For MAS to manage this dependency,
+# specific versions of the operator must be available. The CLI performs a package check on the cluster to verify that
+# the required package channel is available before it runs any pipeline.
+# Backfilled: this catalog was released with Kafka 3.x (ZooKeeper), the last operator channels that support it are pinned here.
+kafka_strimzi_server_version: 3.9.0
+kafka_strimzi_operator_channel: strimzi-0.45.x
+kafka_amq_server_version: 3.9.0
+kafka_amq_operator_channel: amq-streams-2.9.x
+
 
 # Dependencies - Amlen
 # -----------------------------------------------------------------------------
