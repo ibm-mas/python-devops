@@ -48,6 +48,18 @@ mongo_extras_version_6: 6.0.12
 mongo_extras_version_7: 7.0.12
 mongo_extras_version_8: 8.0.38  # Updated
 
+# Dependencies - Kafka
+# -----------------------------------------------------------------------------
+# Both Strimzi and AMQ Streams are provided through the Red Hat Operator Catalog. For MAS to manage this dependency,
+# specific versions of the operator must be available. The CLI performs a package check on the cluster to verify that
+# the required package channel is available before it runs any pipeline.
+# Kafka 4.x runs in KRaft mode only, Kafka 3.x (ZooKeeper) is only used by catalogs that do not set these values.
+kafka_strimzi_server_version: 4.3.2
+kafka_strimzi_operator_channel: strimzi-1.x
+kafka_amq_server_version: 4.2.0
+kafka_amq_operator_channel: stable
+
+
 # Maximo Application Suite
 # -----------------------------------------------------------------------------
 mas_core_version:
