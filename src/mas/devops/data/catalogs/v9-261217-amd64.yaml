@@ -207,6 +207,7 @@ editorial:
   whats_new:
   - title: '**Security updates and bug fixes**'
     details:
+    - This update includes security remediation for addressed vulnerabilities in IBM Maximo Application Suite to improve overall product security & stability.
     - IBM Maximo Application Suite Core Platform v9.0.37, v9.1.31 and v9.2.12
     - IBM Maximo Manage v9.0.36, v9.1.29 and v9.2.8
     - IBM Maximo Monitor v9.0.30, v9.1.19 and v9.2.8
