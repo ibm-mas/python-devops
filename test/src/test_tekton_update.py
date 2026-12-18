@@ -455,3 +455,31 @@ class TestLaunchUpgradePipeline:
             with patch("mas.devops.tekton.applyResource"), patch("mas.devops.tekton.getConsoleURL", return_value="https://console"):
                 with pytest.raises(ValueError, match="aiservice_channel is required"):
                     launchAiServiceUpgradePipeline(dynClient=MagicMock(), params=params)
+
+    def test_aiservice_upgrade_pipelinerun_without_llm_params(self):
+        """No LLM params are rendered unless a provider is given, so the tenant secrets are left alone."""
+        with patch("mas.devops.tekton.applyResource") as mock_apply, patch("mas.devops.tekton.getConsoleURL", return_value="https://console"):
+            launchAiServiceUpgradePipeline(dynClient=MagicMock(), params={"aiservice_instance_id": "inst1", "aiservice_channel": "9.3.x-feature"})
+        params = {p["name"]: p["value"] for p in mock_apply.call_args.kwargs["body"]["spec"]["params"]}
+        assert not [name for name in params if name.startswith("aiservice_llm_")]
+
+    def test_aiservice_upgrade_pipelinerun_renders_llm_params(self):
+        """The LLM provider settings are rendered into the AI Service upgrade PipelineRun."""
+        with patch("mas.devops.tekton.applyResource") as mock_apply, patch("mas.devops.tekton.getConsoleURL", return_value="https://console"):
+            launchAiServiceUpgradePipeline(
+                dynClient=MagicMock(),
+                params={
+                    "aiservice_instance_id": "inst1",
+                    "aiservice_channel": "9.3.x-feature",
+                    "aiservice_llm_provider": "geap",
+                    "aiservice_llm_api_format": "openai",
+                },
+            )
+        params = {p["name"]: p["value"] for p in mock_apply.call_args.kwargs["body"]["spec"]["params"]}
+        assert params["aiservice_llm_provider"] == "geap"
+        assert params["aiservice_llm_api_format"] == "openai"
+        # Unset values are rendered empty, which the Ansible role never writes into the secret
+        assert params["aiservice_llm_model_id"] == ""
+        assert params["aiservice_llm_client_id"] == ""
+        assert params["aiservice_llm_client_secret"] == ""
+        assert params["aiservice_llm_refresh_token"] == ""
