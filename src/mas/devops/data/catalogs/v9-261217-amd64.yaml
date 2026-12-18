@@ -73,7 +73,7 @@ mongo_extras_version_4: 4.4.21
 mongo_extras_version_5: 5.0.23
 mongo_extras_version_6: 6.0.12
 mongo_extras_version_7: 7.0.23
-mongo_extras_version_8: 8.0.38  # Updated
+mongo_extras_version_8: 8.0.38  # No Updated
 
 
 # Dependencies - Amlen
@@ -95,19 +95,19 @@ appconnect_version: 6.2.0                    # Operator version 6.2.0 # sticking
 # Dependencies - Suite License Service
 # -----------------------------------------------------------------------------
 # https://github.ibm.com/maximoappsuite/ibm-sls/releases
-sls_version: 3.13.4             # Updated
+sls_version: 3.13.4             # No Update
 
 
 # Dependencies - Truststore Manager
 # -----------------------------------------------------------------------------
 # https://github.ibm.com/maximoappsuite/ibm-truststore-mgr/releases
-tsm_version: 1.7.11              # Updatedd
+tsm_version: 1.7.11              # No Update
 
 
 # Dependencies - Data Dictionary
 # -----------------------------------------------------------------------------
 # https://github.ibm.com/maximoappsuite/ibm-data-dictionary/releases
-dd_version: 1.1.25              # Updated
+dd_version: 1.1.25              # No Update
 
 # Dependencies - Opendata hub
 # -----------------------------------------------------------------------------
@@ -129,8 +129,8 @@ mas_core_version:
   8.10.x: 8.10.37                       # No Update
   8.11.x: 8.11.34                       # No Update
 mas_assist_version:
-  9.1.x: 9.1.18                         # Updated
-  9.0.x: 9.0.24                         # Updated
+  9.1.x: 9.1.18                         # No Updated
+  9.0.x: 9.0.24                         # No Updated
   8.10.x: 8.7.8                         # No Update
   8.11.x: 8.8.7                         # No Update
 mas_hputilities_version:
@@ -140,9 +140,9 @@ mas_hputilities_version:
   8.11.x: ""                            # Not Supported
 mas_iot_version:
   9.3.x-feature: 9.3.0-pre.stable.42752 # No Update
-  9.2.x: 9.2.7                          # Updated
-  9.1.x: 9.1.18                         # Updated
-  9.0.x: 9.0.27                         # Updated
+  9.2.x: 9.2.7                          # No Updated
+  9.1.x: 9.1.18                         # No Updated
+  9.0.x: 9.0.27                         # No Updated
   8.10.x: 8.7.33                        # No Update
   8.11.x: 8.8.30                        # No Update
 mas_manage_version:
@@ -161,18 +161,18 @@ mas_monitor_version:
   8.11.x: 8.11.28                       # No Update
 mas_optimizer_version:
   9.3.x-feature: 9.3.0-pre.stable.42795 # No Update
-  9.2.x: 9.2.6                          # Updated
-  9.1.x: 9.1.19                         # Updated
-  9.0.x: 9.0.30                         # Updated
-  8.10.x: 8.4.28                        # Updated
-  8.11.x: 8.5.28                        # Updated
+  9.2.x: 9.2.6                          # No Updated
+  9.1.x: 9.1.19                         # No Updated
+  9.0.x: 9.0.30                         # No Updated
+  8.10.x: 8.4.28                        # No Updated
+  8.11.x: 8.5.28                        # No Updated
 mas_predict_version:
   9.3.x-feature: 9.3.0-pre.stable.42766 # No Update
-  9.2.x: 9.2.4                          # Updated
-  9.1.x: 9.1.13                         # Updated
-  9.0.x: 9.0.20                         # Updated
-  8.10.x: 8.8.15                        # Updated
-  8.11.x: 8.9.17                        # Updated
+  9.2.x: 9.2.4                          # No Updated
+  9.1.x: 9.1.13                         # No Updated
+  9.0.x: 9.0.20                         # No Updated
+  8.10.x: 8.8.15                        # No Updated
+  8.11.x: 8.9.17                        # No Updated
 mas_visualinspection_version:
   9.3.x-feature: 9.3.0-pre.stable.42617 # No Update
   9.2.x: 9.2.5                          # No Update
@@ -182,7 +182,7 @@ mas_visualinspection_version:
   8.11.x: 8.9.21                        # No Update
 mas_facilities_version:
   9.3.x-feature: 9.3.0-pre.stable.42788 # No Update
-  9.2.x: 9.2.5                          # Updated
+  9.2.x: 9.2.5                          # No Updated
   9.1.x: 9.1.17                         # Updated
   9.0.x: ""                             # Not Supported
   8.10.x: ""                            # Not Supported
@@ -193,12 +193,12 @@ mas_facilities_version:
 # ------------------------------------------------------------------------------
 aiservice_version:
   9.3.x-feature: 9.3.0-pre.stable.42755 # No Update
-  9.2.x: 9.2.6                          # Updated
-  9.1.x: 9.1.22                         # Updated
+  9.2.x: 9.2.6                          # No Updated
+  9.1.x: 9.1.22                         # No Updated
 
 aiservice_tenant_version:
   9.3.x-feature: 9.3.0-pre.stable.42485 # No Update
-  9.2.x: 9.2.6                          # Updated
+  9.2.x: 9.2.6                          # No Updated
 
 
 # Editorial
@@ -207,19 +207,8 @@ editorial:
   whats_new:
   - title: '**Security updates and bug fixes**'
     details:
-    - IBM Maximo Application Suite Core Platform [v9.0.36](https://www.ibm.com/support/pages/node/7299790), [v9.1.30](https://www.ibm.com/support/pages/node/7299791) and [v9.2.11](https://www.ibm.com/support/pages/node/7299792)
-    - IBM Maximo Manage [v9.0.35](https://www.ibm.com/support/pages/node/7299489),[v9.1.28](https://www.ibm.com/support/pages/node/7299488) and [v9.2.7](https://www.ibm.com/support/pages/node/7299487)
-    - IBM Maximo IoT [v9.0.27](https://www.ibm.com/support/pages/node/7299297) ,[v9.1.18](https://www.ibm.com/support/pages/node/7299299) and [v9.2.7](https://www.ibm.com/support/pages/node/7299301)
-    - IBM Maximo Monitor [v9.0.29](https://www.ibm.com/support/pages/node/7299272),[v9.1.18](https://www.ibm.com/support/pages/node/7299273) and [v9.2.7](https://www.ibm.com/support/pages/node/7299277)
-    - IBM Maximo Optimizer [v9.0.30](https://www.ibm.com/support/pages/node/7299797),[v9.1.19](https://www.ibm.com/support/pages/node/7299798) and [v9.2.6](https://www.ibm.com/support/pages/node/7299799)
-    - IBM Maximo Assist/Collaborate [v9.0.24](https://www.ibm.com/support/pages/node/7299271), [v9.1.18](https://www.ibm.com/support/pages/node/7299274)
-    - IBM Maximo Predict [v9.0.20](https://www.ibm.com/support/pages/node/7299417), [v9.1.13](https://www.ibm.com/support/pages/node/7299416) and [v9.2.4](https://www.ibm.com/support/pages/node/7299415)
-    - IBM Maximo Real Estate and Facilities [v9.1.17](https://www.ibm.com/support/pages/node/7299440) and [v9.2.5](https://www.ibm.com/support/pages/node/7299465)
-    - IBM Maximo AI Service [v9.1.22](https://www.ibm.com/support/pages/node/7296473) and [v9.2.6](https://www.ibm.com/support/pages/node/7296474)
-    - IBM Data Dictionary v1.1.25
-    - IBM Suite License Service v3.13.4
-    - IBM Suite Truststore Manager v1.7.11
-    - 'Mongo: 8.0.38'
-    
+    - IBM Maximo Application Suite Core Platform v9.0.37, v9.1.31 and v9.2.12
+    - IBM Maximo Manage v9.0.36, v9.1.29 and v9.2.8
+    - IBM Maximo Monitor v9.0.30, v9.1.19 and v9.2.8
   known_issues:
     - title: 
