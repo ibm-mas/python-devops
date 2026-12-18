@@ -112,6 +112,10 @@ spec:
     - name: artifactory_repository
       value: "{{ artifactory_repository }}"
     {% endif %}
+    {% if archive_split_size is defined and archive_split_size != "" %}
+    - name: archive_split_size
+      value: "{{ archive_split_size }}"
+    {% endif %}
 
     # Manage Application Backup Configuration
     {% if backup_manage_app is defined and backup_manage_app != "" %}
