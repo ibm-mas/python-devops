@@ -6,9 +6,10 @@
 # which accompanies this distribution, and is available at
 # http://www.eclipse.org/legal/epl-v10.html
 #
-# *****************************************************************************
+# ******************************************************************************
 
 import logging
+import json
 import re
 import yaml
 import base64
@@ -32,6 +33,7 @@ from .ocp import (
     crdExists,
     getClusterVersion,
     getConsoleURL,
+    getNamespace,
     getStorageClasses,
     getStorageClassVolumeBindingMode,
     waitForCRD,
@@ -40,6 +42,35 @@ from .ocp import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def apiErrorMessage(e: Exception) -> str:
+    """
+    Extract the most useful error message from a Kubernetes API exception.
+
+    The dynamic client captures the API server's response body, which contains the actual failure
+    details (for example why a resource failed admission validation), but its default string
+    representation leads with the HTTP response headers -- truncating str(e) at 150-200 characters
+    cuts the message off before the body is ever reached.  Prefer the parsed body message (via
+    DynamicApiError.summary() or the JSON message field of ApiException.body), falling back to the
+    full string representation when no body is available.
+    """
+    summary = getattr(e, "summary", None)
+    if callable(summary):
+        try:
+            return summary()
+        except Exception:
+            pass
+    body = getattr(e, "body", None)
+    if isinstance(body, str) and body.strip():
+        try:
+            message = json.loads(body).get("message")
+            if message:
+                return message
+        except ValueError:
+            pass
+        return body
+    return str(e)
 
 
 def installOpenShiftPipelines(dynClient: DynamicClient, customStorageClassName: str = None) -> bool:
@@ -526,20 +557,32 @@ def updateTektonDefinitions(dynClient: DynamicClient, namespace: str, yamlFile: 
                     totalWait = waitTime + jitter
 
                     logger.warning(
-                        f"Transient error applying {kind}/{name} " f"(attempt {attempt + 1}/{maxRetries}): {str(e)[:150]}. " f"Retrying in {totalWait:.1f}s..."
+                        f"Transient error applying {kind}/{name} "
+                        f"(attempt {attempt + 1}/{maxRetries}): {apiErrorMessage(e)[:150]}. "
+                        f"Retrying in {totalWait:.1f}s..."
                     )
                     sleep(totalWait)
                 else:
                     # Exhausted retries or non-retryable error - fail immediately
                     if isRetryable:
-                        logger.error(f"Failed to apply {kind}/{name} after {maxRetries} attempts. " f"Last error: {e.status} - {str(e)[:200]}")
+                        logger.error(
+                            f"Failed to apply {kind}/{name} after {maxRetries} attempts "
+                            f"({appliedCount} resources applied successfully before this failure). "
+                            f"Last error: {e.status} - {apiErrorMessage(e)}"
+                        )
                     else:
-                        logger.error(f"Failed to apply {kind}/{name}: {e.status} - {str(e)[:200]}")
-                    raise ApiException(f"Failed to apply Tekton resource {kind}/{name} after {appliedCount} successful applications")
+                        logger.error(
+                            f"Failed to apply {kind}/{name} ({appliedCount} resources applied successfully before this failure): {e.status} - {apiErrorMessage(e)}"
+                        )
+                    # Re-raise the original exception so the API server's status, reason and response body
+                    # (containing the actual validation failure) reach the caller intact -- constructing a
+                    # new ApiException from a message string discards them all, rendering at the CLI as
+                    # "[Failed to apply Tekton resource ...:None] None"
+                    raise
 
             except Exception as e:
                 # Catch any other unexpected errors - fail immediately
-                logger.error(f"Unexpected error applying {kind}/{name}: {type(e).__name__} - {str(e)[:200]}")
+                logger.error(f"Unexpected error applying {kind}/{name}: {type(e).__name__} - {apiErrorMessage(e)}")
                 raise
 
     # All resources applied successfully
@@ -1374,38 +1417,29 @@ def testCLI() -> None:
     # fi
 
 
-def launchUpgradePipeline(
-    dynClient: DynamicClient,
-    instanceId: str,
-    skipPreCheck: bool = False,
-    masChannel: str = "",
-    params: dict = {},
-) -> str:
+def launchUpgradePipeline(dynClient: DynamicClient, params: dict) -> str:
     """
     Create a PipelineRun to upgrade the chosen MAS instance
+
+    Parameters:
+        dynClient (DynamicClient): OpenShift Dynamic Client
+        params (dict): PipelineRun parameters. ``mas_instance_id`` and ``mas_channel``
+            (the channel to upgrade to) are required -- the target channel must be an
+            explicit choice, auto-selecting the next release is not supported. The
+            remaining parameters (``skip_pre_check`` and the others) are optional (the
+            pipeline's own defaults apply when they are not set)
+
+    Returns:
+        str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        ValueError: If ``mas_channel`` is missing or empty
     """
+    instanceId = params["mas_instance_id"]
+    if not params.get("mas_channel"):
+        raise ValueError("mas_channel is required: the upgrade target channel must be an explicit choice (auto-selecting the next release is not supported)")
     namespace = f"mas-{instanceId}-pipelines"
-    timestamp = datetime.now().strftime("%y%m%d-%H%M")
-    # Create the PipelineRun
-    templateDir = path.join(path.abspath(path.dirname(__file__)), "templates")
-    env = Environment(loader=FileSystemLoader(searchpath=templateDir))
-    template = env.get_template("pipelinerun-upgrade.yml.j2")
-    renderedTemplate = template.render(
-        timestamp=timestamp,
-        mas_instance_id=instanceId,
-        skip_pre_check=skipPreCheck,
-        mas_channel=masChannel,
-        **params,
-    )
-    logger.debug(renderedTemplate)
-    pipelineRun = yaml.safe_load(renderedTemplate)
-    applyResource(
-        dynClient=dynClient,
-        apiVersion="tekton.dev/v1",
-        kind="PipelineRun",
-        body=pipelineRun,
-        namespace=namespace,
-    )
+    timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-upgrade", params)
 
     pipelineURL = f"{getConsoleURL(dynClient)}/k8s/ns/mas-{instanceId}-pipelines/tekton.dev~v1beta1~PipelineRun/{instanceId}-upgrade-{timestamp}"
     return pipelineURL
@@ -1421,9 +1455,12 @@ def launchUninstallPipeline(
     uninstallDRO: bool = False,
     uninstallMongoDb: bool = False,
     uninstallSLS: bool = False,
+    serviceAccountName: str = "",
 ) -> str:
     """
     Create a PipelineRun to uninstall the chosen MAS instance (and selected dependencies)
+
+    If serviceAccountName is not set the PipelineRun runs as the default 'pipeline' service account.
     """
     namespace = f"mas-{instanceId}-pipelines"
     timestamp = datetime.now().strftime("%y%m%d-%H%M")
@@ -1443,6 +1480,7 @@ def launchUninstallPipeline(
     renderedTemplate = template.render(
         timestamp=timestamp,
         mas_instance_id=instanceId,
+        service_account_name=serviceAccountName,
         grafana_action=grafanaAction,
         cert_manager_action=certManagerAction,
         ibm_catalogs_action=ibmCatalogAction,
@@ -1551,6 +1589,30 @@ def launchUpdatePipeline(dynClient: DynamicClient, params: dict) -> str:
     return pipelineURL
 
 
+def launchDb2MigrationPipeline(dynClient: DynamicClient, params: dict) -> str:
+    """
+    Create a PipelineRun to migrate Db2uCluster to Db2uInstance.
+
+    Parameters:
+        dynClient (DynamicClient): OpenShift Dynamic Client
+        params (dict): Migration parameters including:
+            - db2_migration_namespace: Target namespace
+            - db2_migration_db2_cluster_name: Db2uCluster name to migrate
+            - db2_migration_backup_enabled: Whether to backup
+
+    Returns:
+        str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        NotFoundError: If resources cannot be created
+    """
+    namespace = "mas-pipelines"
+    timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-db2-migration", params)
+
+    pipelineURL = f"{getConsoleURL(dynClient)}/k8s/ns/mas-pipelines/tekton.dev~v1~PipelineRun/db2-migration-{timestamp}"
+    return pipelineURL
+
+
 def prepareBackupSecrets(
     dynClient: DynamicClient,
     namespace: str,
@@ -1656,38 +1718,32 @@ def launchRestorePipeline(dynClient: DynamicClient, params: dict) -> str:
     return pipelineURL
 
 
-def launchAiServiceUpgradePipeline(
-    dynClient: DynamicClient,
-    aiserviceInstanceId: str,
-    skipPreCheck: bool = False,
-    aiserviceChannel: str = "",
-    params: dict = {},
-) -> str:
+def launchAiServiceUpgradePipeline(dynClient: DynamicClient, params: dict) -> str:
     """
     Create a PipelineRun to upgrade the chosen AI Service instance
+
+    Parameters:
+        dynClient (DynamicClient): OpenShift Dynamic Client
+        params (dict): PipelineRun parameters. ``aiservice_instance_id`` and
+            ``aiservice_channel`` (the channel to upgrade to) are required -- the
+            target channel must be an explicit choice, auto-selecting the next release
+            is not supported. The remaining parameters (``skip_pre_check`` and the
+            others) are optional (the pipeline's own defaults apply when they are
+            not set)
+
+    Returns:
+        str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        ValueError: If ``aiservice_channel`` is missing or empty
     """
+    aiserviceInstanceId = params["aiservice_instance_id"]
+    if not params.get("aiservice_channel"):
+        raise ValueError(
+            "aiservice_channel is required: the upgrade target channel must be an explicit choice (auto-selecting the next release is not supported)"
+        )
     namespace = f"aiservice-{aiserviceInstanceId}-pipelines"
-    timestamp = datetime.now().strftime("%y%m%d-%H%M")
-    # Create the PipelineRun
-    templateDir = path.join(path.abspath(path.dirname(__file__)), "templates")
-    env = Environment(loader=FileSystemLoader(searchpath=templateDir))
-    template = env.get_template("pipelinerun-aiservice-upgrade.yml.j2")
-    renderedTemplate = template.render(
-        timestamp=timestamp,
-        aiservice_instance_id=aiserviceInstanceId,
-        skip_pre_check=skipPreCheck,
-        aiservice_channel=aiserviceChannel,
-        **params,
-    )
-    logger.debug(renderedTemplate)
-    pipelineRun = yaml.safe_load(renderedTemplate)
-    applyResource(
-        dynClient=dynClient,
-        apiVersion="tekton.dev/v1",
-        kind="PipelineRun",
-        body=pipelineRun,
-        namespace=namespace,
-    )
+    timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-aiservice-upgrade", params)
 
     pipelineURL = (
         f"{getConsoleURL(dynClient)}/k8s/ns/aiservice-{aiserviceInstanceId}-pipelines/tekton.dev~v1beta1~PipelineRun/{aiserviceInstanceId}-upgrade-{timestamp}"
@@ -1695,17 +1751,24 @@ def launchAiServiceUpgradePipeline(
     return pipelineURL
 
 
-def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str) -> None:
+def prepareInstallRBAC(
+    dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str, apps: list[str] | None = None, skipMissingNamespaces: bool = False
+) -> None:
     """
-    Apply the minimal install RBAC bundle for a MAS instance.
+    Apply a minimal RBAC bundle for a MAS instance.
 
-    The bundle is defined by the kustomization under cli/rbac/install and creates the install-user and install-pipeline service accounts
-    and their associated role bindings.
+    The bundle is defined by the kustomization under cli/rbac/<action> (for example install or upgrade) and creates the user and
+    pipeline service accounts and their associated role bindings.
 
     Parameters:
         dynClient (DynamicClient): OpenShift Dynamic Client
         instanceId (str): MAS instance ID used to render the RBAC templates
         installRBACDir (str): Path to the directory containing the RBAC kustomization and templates
+        apps (list[str], optional): When set, resources in the namespace of any application (mas-<instanceId>-<app>) that is not in this
+            list are skipped, including the Namespace itself.  The core and pipelines namespaces are never filtered.  When None every
+            resource in the bundle is applied.
+        skipMissingNamespaces (bool, optional): When True, any namespaced resource whose namespace does not exist on the cluster is skipped.
+            Namespaces created by the bundle itself are applied first and so are never skipped. Defaults to False, which applies every resource.
 
     Returns:
         None
@@ -1722,6 +1785,7 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
         kustomization = yaml.safe_load(file)
 
     env = Environment()
+    namespaceExists: dict[str, bool] = {}
     for resourcePath in kustomization.get("resources", []):
         manifestFile = path.join(installRBACDir, resourcePath)
         if not path.isfile(manifestFile):
@@ -1742,6 +1806,22 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
             metadata = resourceBody.get("metadata", {})
             name = metadata.get("name", "<unnamed>")
             namespace = metadata.get("namespace")
+
+            if apps is not None:
+                scope = name if kind == "Namespace" else namespace
+                appPrefix = f"mas-{instanceId}-"
+                if scope and scope.startswith(appPrefix):
+                    app = scope[len(appPrefix) :]
+                    if app not in ("core", "pipelines") and app not in apps:
+                        logger.info(f"Skipping RBAC resource {kind}/{name}: application '{app}' is not selected")
+                        continue
+
+            if skipMissingNamespaces and namespace is not None:
+                if namespace not in namespaceExists:
+                    namespaceExists[namespace] = bool(getNamespace(dynClient, namespace))
+                if not namespaceExists[namespace]:
+                    logger.info(f"Skipping RBAC resource {kind}/{name}: namespace '{namespace}' does not exist")
+                    continue
 
             logger.debug(f"Applying RBAC resource {kind}/{name} in namespace {namespace} for instance {instanceId}")
 
@@ -1792,15 +1872,15 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
                         # Exhausted all retries
                         logger.error(
                             f"Failed to apply RBAC resource {kind}/{name} after {max_retries} attempts. "
-                            f"API server may be unavailable. Last error: {e.status} - {str(e)[:200]}"
+                            f"API server may be unavailable. Last error: {e.status} - {apiErrorMessage(e)}"
                         )
                         raise
                     else:
                         # Non-retryable error (permissions, invalid resource, etc.)
-                        logger.error(f"Failed to apply RBAC resource {kind}/{name}: {e.status} - {str(e)[:200]}")
+                        logger.error(f"Failed to apply RBAC resource {kind}/{name}: {e.status} - {apiErrorMessage(e)}")
                         raise
 
                 except Exception as e:
                     # Catch any other unexpected errors
-                    logger.error(f"Unexpected error applying RBAC resource {kind}/{name}: {type(e).__name__} - {str(e)[:200]}")
+                    logger.error(f"Unexpected error applying RBAC resource {kind}/{name}: {type(e).__name__} - {apiErrorMessage(e)}")
                     raise
