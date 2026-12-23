@@ -16,9 +16,9 @@ ocp_compatibility:
 
 # Dependencies - Db2u
 # -----------------------------------------------------------------------------
-db2u_version: 7.7.3+20261012.155106.21621        # Operator version 120105.0.3 (https://github.com/IBM/cloud-pak/tree/master/repo/case/ibm-db2uoperator)
+db2u_version: 7.7.4+20261211.044957.21944        # Operator version 120105.0.3 (https://github.com/IBM/cloud-pak/tree/master/repo/case/ibm-db2uoperator)
 
-db2_channel_default: v120105.0             # No Updated      # Default Channel version for db2u-operator
+db2_channel_default: v120105.0                   # Updated      # Default Channel version for db2u-operator
 
 
 # Dependencies - UDS
