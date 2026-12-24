@@ -5,7 +5,7 @@
 # catalog itself, but not everything in the catalog supports this yet (including MAS)
 # so we need to use the CASE bundle mirror process still.
 
-catalog_digest: sha256:9f93458b640924d48afbf1e0f15f739c3b12fb4169c66ac79d380120db9c106b
+catalog_digest: sha256:d1b58a2903320fe71ac5e6a653ee45ff0aaa20e9dfe80296495d115a07cd74f7
 
 ocp_compatibility:
 - "4.18"
@@ -125,7 +125,7 @@ mas_core_version:
   9.3.x-feature: 9.3.0-pre.stable.42567 # No Update
   9.2.x: 9.2.13                         # Updated
   9.1.x: 9.1.32                         # Updated
-  9.0.x: 9.0.37                         # Updated
+  9.0.x: 9.0.38                         # Updated
   8.10.x: 8.10.37                       # No Update
   8.11.x: 8.11.34                       # No Update
 mas_assist_version:
@@ -147,9 +147,9 @@ mas_iot_version:
   8.11.x: 8.8.30                        # No Update
 mas_manage_version:
   9.3.x-feature: 9.3.0-pre.stable.42796 # No Update
-  9.2.x: 9.2.8                          # Updated
-  9.1.x: 9.1.29                         # Updated
-  9.0.x: 9.0.36                         # Updated
+  9.2.x: 9.2.9                          # Updated
+  9.1.x: 9.1.30                         # Updated
+  9.0.x: 9.0.37                         # Updated
   8.10.x: 8.6.38                        # No Update
   8.11.x: 8.7.32                        # No Update
 mas_monitor_version:
