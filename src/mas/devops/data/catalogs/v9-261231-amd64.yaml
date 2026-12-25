@@ -5,7 +5,7 @@
 # catalog itself, but not everything in the catalog supports this yet (including MAS)
 # so we need to use the CASE bundle mirror process still.
 
-catalog_digest: sha256:d1b58a2903320fe71ac5e6a653ee45ff0aaa20e9dfe80296495d115a07cd74f7
+catalog_digest: sha256:d5a7b8bedc842589ee66cf3124dba0d213b909e39839e14157b7b577558c256f
 
 ocp_compatibility:
 - "4.18"
@@ -95,7 +95,7 @@ appconnect_version: 6.2.0                    # Operator version 6.2.0 # sticking
 # Dependencies - Suite License Service
 # -----------------------------------------------------------------------------
 # https://github.ibm.com/maximoappsuite/ibm-sls/releases
-sls_version: 3.13.4             # Updated
+sls_version: 3.13.5             # Updated
 
 
 # Dependencies - Truststore Manager

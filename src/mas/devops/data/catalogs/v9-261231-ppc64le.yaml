@@ -5,7 +5,7 @@
 # catalog itself, but not everything in the catalog supports this yet (including MAS)
 # so we need to use the CASE bundle mirror process still.
 
-catalog_digest: sha256:690efd1f7a20ea524d3b1ac024e15a86b8886d63df65f2fd3c803ab9f73211ce
+catalog_digest: sha256:24f516612b2b4b53e8f55cb8af1113e8248f9b72e51956f0221726d0b2457898
 
 ocp_compatibility:
 - "4.18"
@@ -30,7 +30,7 @@ uds_extras_version: 1.5.0                    # No Update
 # Dependencies - Suite License Service
 # -----------------------------------------------------------------------------
 # https://github.ibm.com/maximoappsuite/ibm-sls/releases
-sls_version: 3.13.4             # Updated
+sls_version: 3.13.5             # Updated
 
 
 # Dependencies - Truststore Manager
