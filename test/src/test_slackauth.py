@@ -23,7 +23,15 @@ from mas.devops.slack import SlackUtil
 from mas.devops.slackauth import IBMSecretsManagerInstallationStore, getSlackClientFromStore, isSlackConfigured
 from mas.devops.tekton import _slackSecretsManagerData, prepareInstallSecrets, prepareUpdateSecrets
 
-SM_ENV = ["SLACK_TOKEN", "SLACK_CHANNEL", "SLACK_APP_NAME", "IBM_SECRETS_MANAGER_INSTANCE_ID", "IBM_SECRETS_MANAGER_REGION", "IBM_SECRETS_MANAGER_SECRET_GROUP", "IBMCLOUD_APIKEY"]
+SM_ENV = [
+    "SLACK_TOKEN",
+    "SLACK_CHANNEL",
+    "SLACK_APP_NAME",
+    "IBM_SECRETS_MANAGER_INSTANCE_ID",
+    "IBM_SECRETS_MANAGER_REGION",
+    "IBM_SECRETS_MANAGER_SECRET_GROUP",
+    "IBMCLOUD_APIKEY",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +60,10 @@ def installation(expiresInSeconds: int, token: str = "xoxb-current") -> Installa
 def storeHolding(*installations) -> IBMSecretsManagerInstallationStore:
     """A store whose Secrets Manager returns each installation in turn on successive reads."""
     secretsManager = MagicMock()
-    secretsManager.getSecret.side_effect = [SimpleNamespace(id="id1", payload=json.dumps({k: getattr(i, k) for k in slackauth.PERSISTED_FIELDS if getattr(i, k, None) is not None})) for i in installations]
+    secretsManager.getSecret.side_effect = [
+        SimpleNamespace(id="id1", payload=json.dumps({k: getattr(i, k) for k in slackauth.PERSISTED_FIELDS if getattr(i, k, None) is not None}))
+        for i in installations
+    ]
     return IBMSecretsManagerInstallationStore(secretsManager, "majel", "majel-slack-install")
 
 
@@ -152,22 +163,26 @@ class TestSlackSecretsManagerData:
         return {k: base64.b64decode(v).decode() for k, v in data.items()}
 
     def test_nothing_without_secrets_manager(self, monkeypatch):
-        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")
+        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")  # pragma: allowlist secret
         assert _slackSecretsManagerData() == {}
 
     def test_user_apikey_without_secrets_manager(self):
-        assert self.decode(_slackSecretsManagerData("user-key")) == {"IBMCLOUD_APIKEY": "user-key"}
+        assert self.decode(_slackSecretsManagerData("user-key")) == {"IBMCLOUD_APIKEY": "user-key"}  # pragma: allowlist secret
 
     def test_secrets_manager_settings_from_env(self, monkeypatch):
         monkeypatch.setenv("IBM_SECRETS_MANAGER_INSTANCE_ID", "abc")
         monkeypatch.setenv("SLACK_APP_NAME", "majel")
-        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")
-        assert self.decode(_slackSecretsManagerData()) == {"IBM_SECRETS_MANAGER_INSTANCE_ID": "abc", "SLACK_APP_NAME": "majel", "IBMCLOUD_APIKEY": "key-from-env"}
+        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")  # pragma: allowlist secret
+        assert self.decode(_slackSecretsManagerData()) == {
+            "IBM_SECRETS_MANAGER_INSTANCE_ID": "abc",
+            "SLACK_APP_NAME": "majel",
+            "IBMCLOUD_APIKEY": "key-from-env",  # pragma: allowlist secret
+        }
 
     def test_user_apikey_wins_over_env(self, monkeypatch):
         monkeypatch.setenv("IBM_SECRETS_MANAGER_INSTANCE_ID", "abc")
-        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")
-        assert self.decode(_slackSecretsManagerData("user-key"))["IBMCLOUD_APIKEY"] == "user-key"
+        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")  # pragma: allowlist secret
+        assert self.decode(_slackSecretsManagerData("user-key"))["IBMCLOUD_APIKEY"] == "user-key"  # pragma: allowlist secret
 
 
 def createdSlackSecret(secretsAPI):
@@ -188,7 +203,7 @@ class TestPrepareSecrets:
     def test_install_secret_has_secrets_manager_settings(self, monkeypatch):
         monkeypatch.setenv("IBM_SECRETS_MANAGER_INSTANCE_ID", "abc")
         monkeypatch.setenv("SLACK_APP_NAME", "majel")
-        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")
+        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")  # pragma: allowlist secret
         dynClient, secretsAPI = self.dynClient()
         prepareInstallSecrets(dynClient, "mas-inst1-pipelines", slack_channel="chan")
         assert createdSlackSecret(secretsAPI) == {
@@ -196,7 +211,7 @@ class TestPrepareSecrets:
             "SLACK_CHANNEL": "chan",
             "IBM_SECRETS_MANAGER_INSTANCE_ID": "abc",
             "SLACK_APP_NAME": "majel",
-            "IBMCLOUD_APIKEY": "key-from-env",
+            "IBMCLOUD_APIKEY": "key-from-env",  # pragma: allowlist secret
         }
 
     def test_install_secret_unchanged_without_secrets_manager(self):
@@ -206,15 +221,19 @@ class TestPrepareSecrets:
 
     def test_install_secret_keeps_user_apikey(self):
         dynClient, secretsAPI = self.dynClient()
-        prepareInstallSecrets(dynClient, "mas-inst1-pipelines", ibmcloud_apikey="user-key")
-        assert createdSlackSecret(secretsAPI) == {"MAS_INSTANCE_ID": "inst1", "IBMCLOUD_APIKEY": "user-key"}
+        prepareInstallSecrets(dynClient, "mas-inst1-pipelines", ibmcloud_apikey="user-key")  # pragma: allowlist secret
+        assert createdSlackSecret(secretsAPI) == {"MAS_INSTANCE_ID": "inst1", "IBMCLOUD_APIKEY": "user-key"}  # pragma: allowlist secret
 
     def test_update_secret_created_with_secrets_manager_and_channel(self, monkeypatch):
         monkeypatch.setenv("IBM_SECRETS_MANAGER_INSTANCE_ID", "abc")
-        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")
+        monkeypatch.setenv("IBMCLOUD_APIKEY", "key-from-env")  # pragma: allowlist secret
         dynClient, secretsAPI = self.dynClient()
         prepareUpdateSecrets(dynClient, slack_channel="chan")
-        assert createdSlackSecret(secretsAPI) == {"SLACK_CHANNEL": "chan", "IBM_SECRETS_MANAGER_INSTANCE_ID": "abc", "IBMCLOUD_APIKEY": "key-from-env"}
+        assert createdSlackSecret(secretsAPI) == {
+            "SLACK_CHANNEL": "chan",
+            "IBM_SECRETS_MANAGER_INSTANCE_ID": "abc",
+            "IBMCLOUD_APIKEY": "key-from-env",  # pragma: allowlist secret
+        }
 
     def test_update_secret_skipped_without_channel(self, monkeypatch):
         monkeypatch.setenv("IBM_SECRETS_MANAGER_INSTANCE_ID", "abc")

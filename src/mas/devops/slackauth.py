@@ -150,10 +150,14 @@ class IBMSecretsManagerInstallationStore(InstallationStore):
             groupId = self.secretsManager.getSecretGroupIdFromName(self.secretGroupName)
             self.secretsManager.createSecret(ArbitrarySecretPrototype(name=self.secretName, secret_type="arbitrary", payload=payload, secret_group_id=groupId))
         else:
-            self.secretsManager.secretsManagerService.create_secret_version(secret_id=existing.id, secret_version_prototype=ArbitrarySecretVersionPrototype(payload=payload))
+            self.secretsManager.secretsManagerService.create_secret_version(
+                secret_id=existing.id, secret_version_prototype=ArbitrarySecretVersionPrototype(payload=payload)
+            )
         self._cache[self.secretName] = installation
 
-    def find_installation(self, *, enterprise_id: Optional[str], team_id: Optional[str], user_id: Optional[str] = None, is_enterprise_install: Optional[bool] = False) -> Optional[Installation]:
+    def find_installation(
+        self, *, enterprise_id: Optional[str], team_id: Optional[str], user_id: Optional[str] = None, is_enterprise_install: Optional[bool] = False
+    ) -> Optional[Installation]:
         """Load the installation, None if the secret does not exist."""
         cached = self._cache.get(self.secretName)
         if cached is not None and self.isFresh(cached):
@@ -262,7 +266,9 @@ def getSlackClient() -> WebClient:
         refreshToken = os.getenv("SLACK_REFRESH_TOKEN")
         if refreshToken and _store.find_installation(enterprise_id=None, team_id=None) is None:
             if not (_credentials.clientId and _credentials.clientSecret):
-                raise RuntimeError(f"Slack client id and secret are required to seed the installation, set {appName.lower()}-slack-client-id and -client-secret")
+                raise RuntimeError(
+                    f"Slack client id and secret are required to seed the installation, set {appName.lower()}-slack-client-id and -client-secret"
+                )
             seedSlackInstallation(_store, _credentials.clientId, _credentials.clientSecret, refreshToken)
 
     return getSlackClientFromStore(_store, _credentials.clientId, _credentials.clientSecret)
