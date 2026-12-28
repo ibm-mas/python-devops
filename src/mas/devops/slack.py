@@ -11,6 +11,7 @@
 # *****************************************************************************
 
 import os
+from mas.devops.slackauth import getSlackClient
 from slack_sdk import WebClient
 from slack_sdk.web.slack_response import SlackResponse
 from kubernetes import client, config
@@ -28,26 +29,31 @@ class SlackUtilMeta(type):
     @property
     def client(cls) -> WebClient:
         """
-        Get or create the Slack WebClient instance.
+        Get the Slack WebClient instance.
 
-        Lazily initializes the Slack client using the SLACK_TOKEN environment variable.
+        Uses the SLACK_TOKEN environment variable when set. Otherwise, when IBM_SECRETS_MANAGER_INSTANCE_ID
+        is set, the rotating bot token is read from IBM Cloud Secrets Manager (see mas.devops.slackauth),
+        which needs IBMCLOUD_APIKEY and SLACK_APP_NAME. That client is not cached as the token rotates.
 
         Returns:
             WebClient: The Slack WebClient instance
 
         Raises:
-            Exception: If SLACK_TOKEN environment variable is not set
+            Exception: If neither SLACK_TOKEN nor IBM_SECRETS_MANAGER_INSTANCE_ID is set
         """
         if cls._client is not None:
             return cls._client
-        else:
-            SLACK_TOKEN = os.getenv("SLACK_TOKEN")
-            if SLACK_TOKEN is None:
-                logger.warning("SLACK_TOKEN is not set")
-                raise Exception("SLACK_TOKEN is not set")
-            else:
-                cls._client = WebClient(token=SLACK_TOKEN)
-                return cls._client
+
+        SLACK_TOKEN = os.getenv("SLACK_TOKEN")
+        if SLACK_TOKEN:
+            cls._client = WebClient(token=SLACK_TOKEN)
+            return cls._client
+
+        if not os.getenv("IBM_SECRETS_MANAGER_INSTANCE_ID"):
+            logger.warning("SLACK_TOKEN is not set")
+            raise Exception("SLACK_TOKEN is not set and IBM_SECRETS_MANAGER_INSTANCE_ID is not configured")
+
+        return getSlackClient()
 
     def postMessageBlocks(
         cls, channelList: str | list[str], messageBlocks: list, threadId: str = None, replyBroadcast: bool = False

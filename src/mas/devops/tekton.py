@@ -9,6 +9,7 @@
 # *****************************************************************************
 
 import logging
+import os
 import re
 import yaml
 import base64
@@ -40,6 +41,36 @@ from .ocp import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _slackSecretsManagerData(ibmcloud_apikey: str = None) -> dict:
+    """
+    Build the base64 encoded entries that let the in-cluster CLI tasks send Slack messages using the
+    rotating bot token in IBM Cloud Secrets Manager (see mas.devops.slackauth).
+
+    The Secrets Manager settings are taken from the environment and are only included when
+    IBM_SECRETS_MANAGER_INSTANCE_ID is set. IBMCLOUD_APIKEY is the API key passed in, if any,
+    otherwise the IBMCLOUD_APIKEY environment variable when Secrets Manager is configured.
+
+    Parameters:
+        ibmcloud_apikey (str, optional): IBM Cloud API key supplied by the user. Defaults to None.
+
+    Returns:
+        dict: Entries to merge into the mas-devops-slack secret data
+    """
+    data = {}
+    instanceId = os.getenv("IBM_SECRETS_MANAGER_INSTANCE_ID")
+    if instanceId:
+        data["IBM_SECRETS_MANAGER_INSTANCE_ID"] = base64.b64encode(instanceId.encode()).decode()
+        for name in ("SLACK_APP_NAME", "IBM_SECRETS_MANAGER_REGION", "IBM_SECRETS_MANAGER_SECRET_GROUP"):
+            value = os.getenv(name)
+            if value:
+                data[name] = base64.b64encode(value.encode()).decode()
+
+    apikey = ibmcloud_apikey or (os.getenv("IBMCLOUD_APIKEY") if instanceId else None)
+    if apikey:
+        data["IBMCLOUD_APIKEY"] = base64.b64encode(apikey.encode()).decode()
+    return data
 
 
 def installOpenShiftPipelines(dynClient: DynamicClient, customStorageClassName: str = None) -> bool:
@@ -941,6 +972,7 @@ def prepareInstallSecrets(
     artifactory_token: str = None,
     artifactory_username: str = None,
     registry_secret_name: str = None,
+    ibmcloud_apikey: str = None,
 ) -> None:
     """
     Create or update secrets required for MAS installation pipelines.
@@ -965,6 +997,8 @@ def prepareInstallSecrets(
         ibm_entitlement_key (str, optional): IBM entitlement key for registry access. Defaults to None.
         artifactory_token (str, optional): Artifactory token for dev catalog access. Defaults to None.
         artifactory_username (str, optional): Artifactory username for dev catalog access. Defaults to None.
+        ibmcloud_apikey (str, optional): IBM Cloud API key, stored as IBMCLOUD_APIKEY in mas-devops-slack for the
+            tasks that need it (and for Secrets Manager login when Slack uses the rotating token). Defaults to None.
 
     Returns:
         None
@@ -1000,6 +1034,9 @@ def prepareInstallSecrets(
         # Add slack_channel if provided
         if slack_channel:
             secret_data["SLACK_CHANNEL"] = base64.b64encode(slack_channel.encode()).decode()
+
+        # Add the Secrets Manager settings and IBM Cloud API key used for the rotating Slack token
+        secret_data.update(_slackSecretsManagerData(ibmcloud_apikey))
 
         mas_devops_secret = {
             "apiVersion": "v1",
@@ -1220,9 +1257,10 @@ def prepareUpdateSecrets(
     secretsAPI.create(body=db2LicenseFile, namespace=namespace)
     logger.info(f"Created pipeline-db2-license secret in namespace {namespace}")
 
-    # Only create mas-devops-slack secret if both slack_token and slack_channel are provided
-    if not slack_token or not slack_channel:
-        logger.debug("Slack token or channel not provided, skipping slack secret creation")
+    # Only create mas-devops-slack secret if slack_channel is provided along with either a slack_token
+    # or the Secrets Manager settings used to look up the rotating Slack token
+    if not slack_channel or not (slack_token or os.getenv("IBM_SECRETS_MANAGER_INSTANCE_ID")):
+        logger.debug("Slack channel, or token / Secrets Manager configuration, not provided, skipping slack secret creation")
         return
 
     # Delete existing secret if it exists
@@ -1239,6 +1277,8 @@ def prepareUpdateSecrets(
 
     if slack_channel:
         secret_data["SLACK_CHANNEL"] = base64.b64encode(slack_channel.encode()).decode()
+
+    secret_data.update(_slackSecretsManagerData())
 
     mas_devops_secret = {
         "apiVersion": "v1",
