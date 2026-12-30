@@ -59,6 +59,7 @@ setup(
         "semver",  # BSD License
         "boto3",  # Apache Software License
         "slack_sdk",  # MIT License
+        "ibm-secrets-manager-sdk",  # Apache Software License — used by mas.devops.slackauth for the rotating Slack token
         "packaging",  # Apache Software License
         "pymongo",  # Apache Software License
         "cryptography",  # Apache Software License — used by mas.devops.github for GHE App JWT auth
