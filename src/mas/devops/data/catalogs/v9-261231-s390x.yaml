@@ -72,11 +72,11 @@ editorial:
   whats_new:
   - title: '**Security updates and bug fixes**'
     details:
-    - IBM Maximo Application Suite Core Platform [v9.0.36](https://www.ibm.com/support/pages/node/7299790), [v9.1.30](https://www.ibm.com/support/pages/node/7299791) and [v9.2.11](https://www.ibm.com/support/pages/node/7299792)
-    - IBM Maximo Manage [v9.0.35](https://www.ibm.com/support/pages/node/7299489),[v9.1.28](https://www.ibm.com/support/pages/node/7299488) and [v9.2.7](https://www.ibm.com/support/pages/node/7299487)
-    - IBM Suite License Service v3.13.4
-    - IBM Suite Truststore Manager v1.7.11
-    - 'Mongo: 8.0.38'
+    - IBM Maximo Application Suite Core Platform [v9.0.38](https://www.ibm.com/support/pages/node/7303134), [v9.1.32](https://www.ibm.com/support/pages/node/7303135) and [v9.2.13](https://www.ibm.com/support/pages/node/7303136)
+    - IBM Maximo Manage [v9.0.37](https://www.ibm.com/support/pages/node/7302179),[v9.1.30](https://www.ibm.com/support/pages/node/7302178) and [v9.2.9](https://www.ibm.com/support/pages/node/7302177)
+    - IBM Suite License Service v3.13.5
+    - IBM Suite Truststore Manager v1.7.12
+
   known_issues:
     - title: 
     
