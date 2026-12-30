@@ -5,7 +5,7 @@
 # catalog itself, but not everything in the catalog supports this yet (including MAS)
 # so we need to use the CASE bundle mirror process still.
 
-catalog_digest: sha256:d5a7b8bedc842589ee66cf3124dba0d213b909e39839e14157b7b577558c256f
+catalog_digest: sha256:de0c084451349cade928de9189057141fc87524721280014a9f5203863ebd4f0
 
 ocp_compatibility:
 - "4.18"
@@ -164,15 +164,15 @@ mas_optimizer_version:
   9.2.x: 9.2.7                          # Updated
   9.1.x: 9.1.20                         # Updated
   9.0.x: 9.0.31                         # Updated
-  8.10.x: 8.4.29                        # Updated
-  8.11.x: 8.5.29                        # Updated
+  8.10.x: 8.4.28                        # Updated
+  8.11.x: 8.5.28                        # Updated
 mas_predict_version:
   9.3.x-feature: 9.3.0-pre.stable.42766 # No Update
   9.2.x: 9.2.5                          # Updated
   9.1.x: 9.1.14                         # Updated
   9.0.x: 9.0.21                         # Updated
-  8.10.x: 8.8.16                        # Updated
-  8.11.x: 8.9.18                        # Updated
+  8.10.x: 8.8.15                        # Updated
+  8.11.x: 8.9.17                        # Updated
 mas_visualinspection_version:
   9.3.x-feature: 9.3.0-pre.stable.42617 # No Update
   9.2.x: 9.2.6                          # Updated
