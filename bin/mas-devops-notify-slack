@@ -14,6 +14,7 @@ import argparse
 import os
 import sys
 from mas.devops.slack import SlackUtil
+from mas.devops.slackauth import isSlackConfigured
 
 
 def _getClusterName() -> str:
@@ -422,11 +423,11 @@ def notifyPipelineComplete(
 
 
 if __name__ == "__main__":
-    # If SLACK_TOKEN or SLACK_CHANNEL env vars are not set then silently exit taking no action
-    SLACK_TOKEN = os.getenv("SLACK_TOKEN", "")
-    SLACK_CHANNEL = os.getenv("SLACK_CHANNEL", "")
-    if SLACK_TOKEN == "" or SLACK_CHANNEL == "":
+    # If SLACK_CHANNEL is not set, or neither SLACK_TOKEN nor IBM_SECRETS_MANAGER_INSTANCE_ID is set,
+    # then silently exit taking no action
+    if not isSlackConfigured():
         sys.exit(0)
+    SLACK_CHANNEL = os.getenv("SLACK_CHANNEL", "")
 
     # Parse comma-separated channel list
     channelList = [ch.strip() for ch in SLACK_CHANNEL.split(",")]
