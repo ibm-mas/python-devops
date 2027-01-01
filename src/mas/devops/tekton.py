@@ -6,10 +6,11 @@
 # which accompanies this distribution, and is available at
 # http://www.eclipse.org/legal/epl-v10.html
 #
-# *****************************************************************************
+# ******************************************************************************
 
 import logging
 import json
+import os
 import re
 import yaml
 import base64
@@ -33,6 +34,7 @@ from .ocp import (
     crdExists,
     getClusterVersion,
     getConsoleURL,
+    getNamespace,
     getStorageClasses,
     getStorageClassVolumeBindingMode,
     waitForCRD,
@@ -41,6 +43,36 @@ from .ocp import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _slackSecretsManagerData(ibmcloud_apikey: str = None) -> dict:
+    """
+    Build the base64 encoded entries that let the in-cluster CLI tasks send Slack messages using the
+    rotating bot token in IBM Cloud Secrets Manager (see mas.devops.slackauth).
+
+    The Secrets Manager settings are taken from the environment and are only included when
+    IBM_SECRETS_MANAGER_INSTANCE_ID is set. IBMCLOUD_APIKEY is the API key passed in, if any,
+    otherwise the IBMCLOUD_APIKEY environment variable when Secrets Manager is configured.
+
+    Parameters:
+        ibmcloud_apikey (str, optional): IBM Cloud API key supplied by the user. Defaults to None.
+
+    Returns:
+        dict: Entries to merge into the mas-devops-slack secret data
+    """
+    data = {}
+    instanceId = os.getenv("IBM_SECRETS_MANAGER_INSTANCE_ID")
+    if instanceId:
+        data["IBM_SECRETS_MANAGER_INSTANCE_ID"] = base64.b64encode(instanceId.encode()).decode()
+        for name in ("SLACK_APP_NAME", "IBM_SECRETS_MANAGER_REGION", "IBM_SECRETS_MANAGER_SECRET_GROUP"):
+            value = os.getenv(name)
+            if value:
+                data[name] = base64.b64encode(value.encode()).decode()
+
+    apikey = ibmcloud_apikey or (os.getenv("IBMCLOUD_APIKEY") if instanceId else None)
+    if apikey:
+        data["IBMCLOUD_APIKEY"] = base64.b64encode(apikey.encode()).decode()
+    return data
 
 
 def apiErrorMessage(e: Exception) -> str:
@@ -983,6 +1015,7 @@ def prepareInstallSecrets(
     artifactory_token: str = None,
     artifactory_username: str = None,
     registry_secret_name: str = None,
+    ibmcloud_apikey: str = None,
 ) -> None:
     """
     Create or update secrets required for MAS installation pipelines.
@@ -1007,6 +1040,8 @@ def prepareInstallSecrets(
         ibm_entitlement_key (str, optional): IBM entitlement key for registry access. Defaults to None.
         artifactory_token (str, optional): Artifactory token for dev catalog access. Defaults to None.
         artifactory_username (str, optional): Artifactory username for dev catalog access. Defaults to None.
+        ibmcloud_apikey (str, optional): IBM Cloud API key, stored as IBMCLOUD_APIKEY in mas-devops-slack for the
+            tasks that need it (and for Secrets Manager login when Slack uses the rotating token). Defaults to None.
 
     Returns:
         None
@@ -1042,6 +1077,9 @@ def prepareInstallSecrets(
         # Add slack_channel if provided
         if slack_channel:
             secret_data["SLACK_CHANNEL"] = base64.b64encode(slack_channel.encode()).decode()
+
+        # Add the Secrets Manager settings and IBM Cloud API key used for the rotating Slack token
+        secret_data.update(_slackSecretsManagerData(ibmcloud_apikey))
 
         mas_devops_secret = {
             "apiVersion": "v1",
@@ -1262,9 +1300,10 @@ def prepareUpdateSecrets(
     secretsAPI.create(body=db2LicenseFile, namespace=namespace)
     logger.info(f"Created pipeline-db2-license secret in namespace {namespace}")
 
-    # Only create mas-devops-slack secret if both slack_token and slack_channel are provided
-    if not slack_token or not slack_channel:
-        logger.debug("Slack token or channel not provided, skipping slack secret creation")
+    # Only create mas-devops-slack secret if slack_channel is provided along with either a slack_token
+    # or the Secrets Manager settings used to look up the rotating Slack token
+    if not slack_channel or not (slack_token or os.getenv("IBM_SECRETS_MANAGER_INSTANCE_ID")):
+        logger.debug("Slack channel, or token / Secrets Manager configuration, not provided, skipping slack secret creation")
         return
 
     # Delete existing secret if it exists
@@ -1281,6 +1320,8 @@ def prepareUpdateSecrets(
 
     if slack_channel:
         secret_data["SLACK_CHANNEL"] = base64.b64encode(slack_channel.encode()).decode()
+
+    secret_data.update(_slackSecretsManagerData())
 
     mas_devops_secret = {
         "apiVersion": "v1",
@@ -1454,9 +1495,12 @@ def launchUninstallPipeline(
     uninstallDRO: bool = False,
     uninstallMongoDb: bool = False,
     uninstallSLS: bool = False,
+    serviceAccountName: str = "",
 ) -> str:
     """
     Create a PipelineRun to uninstall the chosen MAS instance (and selected dependencies)
+
+    If serviceAccountName is not set the PipelineRun runs as the default 'pipeline' service account.
     """
     namespace = f"mas-{instanceId}-pipelines"
     timestamp = datetime.now().strftime("%y%m%d-%H%M")
@@ -1476,6 +1520,7 @@ def launchUninstallPipeline(
     renderedTemplate = template.render(
         timestamp=timestamp,
         mas_instance_id=instanceId,
+        service_account_name=serviceAccountName,
         grafana_action=grafanaAction,
         cert_manager_action=certManagerAction,
         ibm_catalogs_action=ibmCatalogAction,
@@ -1581,6 +1626,30 @@ def launchUpdatePipeline(dynClient: DynamicClient, params: dict) -> str:
     timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-update", params)
 
     pipelineURL = f"{getConsoleURL(dynClient)}/k8s/ns/mas-pipelines/tekton.dev~v1beta1~PipelineRun/mas-update-{timestamp}"
+    return pipelineURL
+
+
+def launchDb2MigrationPipeline(dynClient: DynamicClient, params: dict) -> str:
+    """
+    Create a PipelineRun to migrate Db2uCluster to Db2uInstance.
+
+    Parameters:
+        dynClient (DynamicClient): OpenShift Dynamic Client
+        params (dict): Migration parameters including:
+            - db2_migration_namespace: Target namespace
+            - db2_migration_db2_cluster_name: Db2uCluster name to migrate
+            - db2_migration_backup_enabled: Whether to backup
+
+    Returns:
+        str: URL to the PipelineRun in the OpenShift console
+
+    Raises:
+        NotFoundError: If resources cannot be created
+    """
+    namespace = "mas-pipelines"
+    timestamp = launchPipelineRun(dynClient, namespace, "pipelinerun-db2-migration", params)
+
+    pipelineURL = f"{getConsoleURL(dynClient)}/k8s/ns/mas-pipelines/tekton.dev~v1~PipelineRun/db2-migration-{timestamp}"
     return pipelineURL
 
 
@@ -1722,7 +1791,9 @@ def launchAiServiceUpgradePipeline(dynClient: DynamicClient, params: dict) -> st
     return pipelineURL
 
 
-def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str, apps: list[str] | None = None) -> None:
+def prepareInstallRBAC(
+    dynClient: DynamicClient, namespace: str, instanceId: str, installRBACDir: str, apps: list[str] | None = None, skipMissingNamespaces: bool = False
+) -> None:
     """
     Apply a minimal RBAC bundle for a MAS instance.
 
@@ -1736,6 +1807,8 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
         apps (list[str], optional): When set, resources in the namespace of any application (mas-<instanceId>-<app>) that is not in this
             list are skipped, including the Namespace itself.  The core and pipelines namespaces are never filtered.  When None every
             resource in the bundle is applied.
+        skipMissingNamespaces (bool, optional): When True, any namespaced resource whose namespace does not exist on the cluster is skipped.
+            Namespaces created by the bundle itself are applied first and so are never skipped. Defaults to False, which applies every resource.
 
     Returns:
         None
@@ -1752,6 +1825,7 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
         kustomization = yaml.safe_load(file)
 
     env = Environment()
+    namespaceExists: dict[str, bool] = {}
     for resourcePath in kustomization.get("resources", []):
         manifestFile = path.join(installRBACDir, resourcePath)
         if not path.isfile(manifestFile):
@@ -1781,6 +1855,13 @@ def prepareInstallRBAC(dynClient: DynamicClient, namespace: str, instanceId: str
                     if app not in ("core", "pipelines") and app not in apps:
                         logger.info(f"Skipping RBAC resource {kind}/{name}: application '{app}' is not selected")
                         continue
+
+            if skipMissingNamespaces and namespace is not None:
+                if namespace not in namespaceExists:
+                    namespaceExists[namespace] = bool(getNamespace(dynClient, namespace))
+                if not namespaceExists[namespace]:
+                    logger.info(f"Skipping RBAC resource {kind}/{name}: namespace '{namespace}' does not exist")
+                    continue
 
             logger.debug(f"Applying RBAC resource {kind}/{name} in namespace {namespace} for instance {instanceId}")
 
